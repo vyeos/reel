@@ -1,0 +1,202 @@
+# Builds Ember's installers for Windows, Linux and macOS and publishes them as
+# a GitHub release. Runs when a version tag is pushed (git tag v0.1.0 && git
+# push origin v0.1.0), or by hand from the Actions tab, which builds and tests
+# everything and keeps the files as workflow artifacts without publishing.
+#
+# Release files (scripts/install.ps1, scripts/install.sh and the README link to
+# these names, so keep them in step):
+#
+#   ember-windows-x64-setup.exe  installer: Start menu, Open with, PATH, uninstall
+#   ember-windows-x64.zip        portable: unzip and run ember.exe
+#   ember-linux-x64.deb / .rpm   packages for Debian/Ubuntu and Fedora/openSUSE
+#   ember-linux-x64.tar.gz       any distribution, used by install.sh
+#   ember-macos.dmg              Ember.app, universal (Apple Silicon and Intel)
+#
+# Every job installs what it built on the runner, checks it, and uninstalls it.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  INNO_SETUP_VERSION: 6.7.4
+  NFPM_VERSION: 2.49.0
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Portable zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist\ember | Out-Null
+          Copy-Item target\release\ember.exe dist\ember\
+          Compress-Archive -Path dist\ember\* -DestinationPath dist\ember-windows-x64.zip
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $inno = "innosetup-$env:INNO_SETUP_VERSION.exe"
+          $tag = "is-" + $env:INNO_SETUP_VERSION.Replace(".", "_")
+          Invoke-WebRequest "https://github.com/jrsoftware/issrc/releases/download/$tag/$inno" -OutFile $inno
+          Start-Process ".\$inno" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ALLUSERS" -Wait
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          $icon = (Get-ChildItem target\release\build -Recurse -Filter ember.ico | Select-Object -First 1).FullName
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD\dist\ember" "/DIconFile=$icon" "/DOutputDir=$PWD\dist" installer\windows\ember.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - name: Test install and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          ./scripts/install.ps1 -Installer dist\ember-windows-x64-setup.exe
+          $dir = "$env:LOCALAPPDATA\Programs\Ember"
+          foreach ($f in "$dir\ember.exe", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Ember.lnk") {
+            if (-not (Test-Path $f)) { throw "missing after install: $f" }
+          }
+          if (-not (Test-Path "HKCU:\Software\Classes\Ember.Media\shell\open\command")) { throw "no Open with entry" }
+          if (([Environment]::GetEnvironmentVariable("Path", "User") -split ";") -notcontains $dir) { throw "not on PATH" }
+          # The runner may have no GPU to open a window with, so this only warns.
+          $p = Start-Process "$dir\ember.exe" -PassThru
+          Start-Sleep 5
+          if ($p.HasExited) { Write-Host "::warning::ember.exe exited straight away with code $($p.ExitCode)" }
+          else { $p | Stop-Process }
+          ./scripts/install.ps1 -Uninstall
+          if (Test-Path "$dir\ember.exe") { throw "ember.exe still there after uninstall" }
+          if (Test-Path "HKCU:\Software\Classes\Ember.Media") { throw "Open with entry still there after uninstall" }
+          if (([Environment]::GetEnvironmentVariable("Path", "User") -split ";") -contains $dir) { throw "still on PATH after uninstall" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/ember-windows-x64-setup.exe
+            dist/ember-windows-x64.zip
+
+  linux:
+    runs-on: ubuntu-22.04 # older glibc, so the binary runs on more distributions
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm
+          curl -fsSL -o nfpm.deb "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_amd64.deb"
+          sudo dpkg -i nfpm.deb
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Packages
+        run: |
+          export VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          mkdir -p dist/ember
+          nfpm package -f installer/linux/nfpm.yaml -p deb -t dist/ember-linux-x64.deb
+          nfpm package -f installer/linux/nfpm.yaml -p rpm -t dist/ember-linux-x64.rpm
+          install -m755 target/release/ember dist/ember/ember
+          install -m644 assets/linux/ember.desktop dist/ember/ember.desktop
+          install -m644 assets/brand/logo.svg dist/ember/ember.svg
+          tar -czf dist/ember-linux-x64.tar.gz -C dist ember
+          rpm -qpl dist/ember-linux-x64.rpm
+
+      - name: Test the .deb
+        run: |
+          sudo apt-get install -y ./dist/ember-linux-x64.deb
+          test -x /usr/bin/ember
+          test -f /usr/share/applications/ember.desktop
+          if ldd /usr/bin/ember | grep "not found"; then exit 1; fi
+          gst-inspect-1.0 playbin >/dev/null
+          gst-inspect-1.0 appsink >/dev/null
+          sudo apt-get remove -y ember
+          test ! -e /usr/bin/ember
+
+      - name: Test install.sh
+        run: |
+          sh scripts/install.sh --archive dist/ember-linux-x64.tar.gz
+          test -x ~/.local/bin/ember
+          test -f ~/.local/share/applications/ember.desktop
+          sh scripts/install.sh --uninstall
+          test ! -e ~/.local/bin/ember
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/ember-linux-x64.deb
+            dist/ember-linux-x64.rpm
+            dist/ember-linux-x64.tar.gz
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build (Apple Silicon and Intel)
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p target/release
+          lipo -create -output target/release/ember \
+            target/aarch64-apple-darwin/release/ember target/x86_64-apple-darwin/release/ember
+
+      - name: Disk image
+        run: |
+          mkdir -p dist/dmg
+          sh scripts/macos-bundle.sh target/release/ember dist/dmg/Ember.app
+          lipo -info dist/dmg/Ember.app/Contents/MacOS/ember
+          codesign --verify --deep --strict dist/dmg/Ember.app
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname Ember -srcfolder dist/dmg -ov -format UDZO dist/ember-macos.dmg
+
+      - name: Test install.sh
+        run: |
+          sh scripts/install.sh --archive dist/ember-macos.dmg
+          test -x ~/Applications/Ember.app/Contents/MacOS/ember
+          test -L ~/.local/bin/ember
+          sh scripts/install.sh --uninstall
+          test ! -e ~/Applications/Ember.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/ember-macos.dmg
+
+  release:
+    needs: [windows, linux, macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "Ember ${GITHUB_REF_NAME#v}" --generate-notes

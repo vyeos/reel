@@ -1,0 +1,57 @@
+[package]
+name = "ember"
+version = "0.1.0"
+edition = "2024"
+description = "Ember: a minimal, fast video player"
+license = "MIT"
+repository = "https://github.com/vyeos/ember"
+
+[dependencies]
+anyhow = "1"
+flume = { version = "0.11", default-features = false, features = ["async"] }
+gpui = "0.2.2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Playback: Media Foundation on Windows, AVFoundation on macOS, GStreamer on Linux.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Com",
+] }
+windows-core = "0.61"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSString", "NSURL", "NSValue", "NSObject"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-media", "objc2-core-video", "objc2-core-foundation", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVAsset", "AVAnimation"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVPixelBuffer", "CVImageBuffer", "CVBuffer", "CVReturn", "CVPixelFormatDescription"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFString", "CFDictionary", "CFNumber"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+
+[build-dependencies]
+# Rasterise the logo SVGs into the app icon (see build.rs).
+embed-resource = "3"
+ico = "0.6"
+resvg = "0.45"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.dev.package."*"]
+opt-level = 2

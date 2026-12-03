@@ -1,0 +1,484 @@
+//! Windows backend: Media Foundation's Media Engine.
+//!
+//! The engine lives on its own thread. Media Foundation does the heavy lifting
+//! (demuxing, hardware decoding, audio output, A/V sync, rate changes); this
+//! thread only pulls finished frames out of the decoder, scaled on the GPU to
+//! the size they are actually displayed at, and hands them to the UI.
+//!
+//! Frame pacing: while playing, the thread wakes once per display vblank. When
+//! paused it sleeps on the command channel, so an idle player costs no CPU.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HMODULE, RECT};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0};
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIOutput};
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+use windows::core::{BSTR, Interface, implement};
+
+use super::{Command, Frame, Msg, Shared, Snapshot, Status, copy_rotated, output_size, publish_error};
+
+/// Receives Media Engine events on MF worker threads and forwards them to the engine thread.
+#[implement(IMFMediaEngineNotify)]
+struct Notify {
+    tx: Mutex<Sender<Msg>>,
+}
+
+impl IMFMediaEngineNotify_Impl for Notify_Impl {
+    fn EventNotify(&self, event: u32, _param1: usize, _param2: u32) -> windows::core::Result<()> {
+        if let Ok(tx) = self.tx.lock() {
+            let _ = tx.send(Msg::Event(event));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn run(rx: Receiver<Msg>, tx: Sender<Msg>, shared: Arc<Shared>, wake: flume::Sender<()>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if let Err(err) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
+            publish_error(&shared, &wake, format!("Media Foundation is unavailable ({err})"));
+            drain_until_quit(&rx);
+            return;
+        }
+    }
+
+    match Backend::new(tx, shared.clone(), wake.clone()) {
+        Ok(mut backend) => {
+            backend.event_loop(&rx);
+            backend.shutdown();
+        }
+        Err(err) => {
+            publish_error(&shared, &wake, format!("Could not start the video engine ({err})"));
+            drain_until_quit(&rx);
+        }
+    }
+
+    unsafe {
+        let _ = MFShutdown();
+        CoUninitialize();
+    }
+}
+
+fn drain_until_quit(rx: &Receiver<Msg>) {
+    while let Ok(msg) = rx.recv() {
+        if matches!(msg, Msg::Quit) {
+            break;
+        }
+    }
+}
+
+struct Targets {
+    width: u32,
+    height: u32,
+    render_target: ID3D11Texture2D,
+    staging: ID3D11Texture2D,
+}
+
+struct Backend {
+    shared: Arc<Shared>,
+    wake: flume::Sender<()>,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    output: Option<IDXGIOutput>,
+    engine: IMFMediaEngineEx,
+    _manager: IMFDXGIDeviceManager,
+    targets: Option<Targets>,
+
+    loaded: bool,
+    snapshot: Snapshot,
+    rotation: u16,
+    viewport: (u32, u32),
+    /// Set when the current frame must be re-read (resize, rotation, seek while paused).
+    redraw: bool,
+    /// The decoder has presented at least one frame, so there is something to re-read.
+    has_frame: bool,
+    pending_seek: Option<(f64, bool)>,
+    /// Whether frames come out with a zero alpha channel and need patching.
+    fix_alpha: Option<bool>,
+    last_publish: Instant,
+}
+
+impl Backend {
+    fn new(tx: Sender<Msg>, shared: Arc<Shared>, wake: flume::Sender<()>) -> windows::core::Result<Self> {
+        unsafe {
+            let mut device = None;
+            let mut context = None;
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+            let device: ID3D11Device = device.unwrap();
+            let context: ID3D11DeviceContext = context.unwrap();
+
+            // Media Foundation uses the device from its own threads.
+            if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+                let _ = mt.SetMultithreadProtected(true);
+            }
+
+            let output = device
+                .cast::<IDXGIDevice>()
+                .and_then(|d| d.GetAdapter())
+                .and_then(|a| a.EnumOutputs(0))
+                .ok();
+
+            let mut token = 0u32;
+            let mut manager = None;
+            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+            let manager = manager.unwrap();
+            manager.ResetDevice(&device, token)?;
+
+            let notify: IMFMediaEngineNotify = Notify { tx: Mutex::new(tx) }.into();
+
+            let mut attributes = None;
+            MFCreateAttributes(&mut attributes, 3)?;
+            let attributes = attributes.unwrap();
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &manager)?;
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
+            attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32)?;
+
+            let factory: IMFMediaEngineClassFactory =
+                CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
+            let engine = factory.CreateInstance(0, &attributes)?.cast::<IMFMediaEngineEx>()?;
+            engine.SetAutoPlay(false)?;
+
+            Ok(Self {
+                shared,
+                wake,
+                device,
+                context,
+                output,
+                engine,
+                _manager: manager,
+                targets: None,
+                loaded: false,
+                snapshot: Snapshot::default(),
+                rotation: 0,
+                viewport: (0, 0),
+                redraw: false,
+                has_frame: false,
+                pending_seek: None,
+                fix_alpha: None,
+                last_publish: Instant::now(),
+            })
+        }
+    }
+
+    fn playing(&self) -> bool {
+        self.loaded && !self.snapshot.paused && !self.snapshot.ended
+    }
+
+    fn event_loop(&mut self, rx: &Receiver<Msg>) {
+        loop {
+            let first = if self.playing() {
+                self.wait_for_vblank();
+                match rx.try_recv() {
+                    Ok(msg) => Some(msg),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => return,
+                }
+            } else {
+                // Paused or idle: sleep until something happens. The timeout only
+                // keeps the position fresh if an event is ever missed.
+                match rx.recv_timeout(Duration::from_millis(500)) {
+                    Ok(msg) => Some(msg),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            };
+
+            for msg in first.into_iter().chain(rx.try_iter()) {
+                match msg {
+                    Msg::Quit => return,
+                    Msg::Cmd(cmd) => self.handle_command(cmd),
+                    Msg::Event(event) => self.handle_event(event),
+                }
+            }
+            self.tick();
+        }
+    }
+
+    fn wait_for_vblank(&self) {
+        let waited = self.output.as_ref().is_some_and(|o| unsafe { o.WaitForVBlank().is_ok() });
+        if !waited {
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    fn handle_command(&mut self, cmd: Command) {
+        unsafe {
+            match cmd {
+                Command::Open(path) => self.open(path),
+                Command::Play if self.loaded => {
+                    if self.snapshot.ended {
+                        let _ = self.engine.SetCurrentTime(0.0);
+                    }
+                    let _ = self.engine.Play();
+                }
+                Command::Pause if self.loaded => {
+                    let _ = self.engine.Pause();
+                }
+                Command::Seek { to, fast } if self.loaded => self.pending_seek = Some((to, fast)),
+                Command::SeekBy(delta) if self.loaded => {
+                    let base = self.pending_seek.map(|(t, _)| t).unwrap_or_else(|| self.engine.GetCurrentTime());
+                    self.pending_seek = Some((base + delta, false));
+                }
+                Command::FrameStep if self.loaded => {
+                    if !self.snapshot.paused {
+                        let _ = self.engine.Pause();
+                    }
+                    let _ = self.engine.FrameStep(true);
+                }
+                Command::SetRate(rate) => {
+                    let _ = self.engine.SetDefaultPlaybackRate(rate);
+                    let _ = self.engine.SetPlaybackRate(rate);
+                }
+                Command::SetVolume(volume) => {
+                    let _ = self.engine.SetVolume(volume.clamp(0.0, 1.0));
+                }
+                Command::SetMuted(muted) => {
+                    let _ = self.engine.SetMuted(muted);
+                }
+                Command::SetRotation(rotation) => {
+                    self.rotation = rotation % 360;
+                    self.redraw = true;
+                }
+                Command::SetViewport(w, h) => {
+                    if (w, h) != self.viewport {
+                        self.viewport = (w, h);
+                        self.redraw = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        self.loaded = false;
+        self.has_frame = false;
+        self.pending_seek = None;
+        self.fix_alpha = None;
+        self.snapshot = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
+        *self.shared.frame.lock().unwrap() = None;
+        self.publish(true);
+
+        let url = BSTR::from(path.to_string_lossy().as_ref());
+        if let Err(err) = unsafe { self.engine.SetSource(&url) } {
+            self.snapshot.status = Status::Error(format!("Could not open the file ({})", err.message()));
+            self.publish(true);
+        }
+    }
+
+    fn handle_event(&mut self, event: u32) {
+        let event = MF_MEDIA_ENGINE_EVENT(event as i32);
+        unsafe {
+            match event {
+                MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA => {
+                    self.loaded = true;
+                    self.snapshot.status = Status::Ready;
+                    self.snapshot.has_video = self.engine.HasVideo().as_bool();
+                    self.snapshot.has_audio = self.engine.HasAudio().as_bool();
+                    self.snapshot.video_size = self.display_size().unwrap_or((0, 0));
+                    let _ = self.engine.Play();
+                    self.redraw = true;
+                }
+                MF_MEDIA_ENGINE_EVENT_FORMATCHANGE => {
+                    self.snapshot.video_size = self.display_size().unwrap_or((0, 0));
+                    self.redraw = true;
+                }
+                MF_MEDIA_ENGINE_EVENT_SEEKED
+                | MF_MEDIA_ENGINE_EVENT_FRAMESTEPCOMPLETED
+                | MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY
+                | MF_MEDIA_ENGINE_EVENT_LOADEDDATA => self.redraw = true,
+                MF_MEDIA_ENGINE_EVENT_ERROR => {
+                    self.loaded = false;
+                    self.snapshot.status = Status::Error(self.describe_error());
+                    self.publish(true);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn describe_error(&self) -> String {
+        let code = unsafe { self.engine.GetError().map(|e| e.GetErrorCode()).unwrap_or(0) };
+        match MF_MEDIA_ENGINE_ERR(code as i32) {
+            MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED => {
+                "This format or codec isn't supported. HEVC, AV1 and VP9 need the matching video extension from the Microsoft Store.".into()
+            }
+            MF_MEDIA_ENGINE_ERR_DECODE => "The file is damaged or uses an encoding this PC can't decode.".into(),
+            MF_MEDIA_ENGINE_ERR_NETWORK => "The file could not be read.".into(),
+            MF_MEDIA_ENGINE_ERR_ENCRYPTED => "This file is DRM protected.".into(),
+            _ => "Playback failed for an unknown reason.".into(),
+        }
+    }
+
+    fn display_size(&self) -> Option<(u32, u32)> {
+        let (mut w, mut h) = (0u32, 0u32);
+        unsafe { self.engine.GetNativeVideoSize(Some(&mut w), Some(&mut h)).ok()? };
+        if w == 0 || h == 0 {
+            return None;
+        }
+        // Anamorphic video: stretch to the intended picture aspect ratio.
+        let (mut ax, mut ay) = (0u32, 0u32);
+        if unsafe { self.engine.GetVideoAspectRatio(Some(&mut ax), Some(&mut ay)) }.is_ok() && ax > 0 && ay > 0 {
+            let dw = (h as f64 * ax as f64 / ay as f64).round() as u32;
+            if dw > 0 {
+                return Some((dw, h));
+            }
+        }
+        Some((w, h))
+    }
+
+    /// Runs once per wakeup: applies a pending seek, pulls a new frame if one is
+    /// due and publishes state changes.
+    fn tick(&mut self) {
+        if !self.loaded {
+            return;
+        }
+        unsafe {
+            if let Some((to, fast)) = self.pending_seek {
+                // While a seek is in flight, keep only the newest target: scrubbing
+                // never builds up a backlog of seeks.
+                if !self.engine.IsSeeking().as_bool() {
+                    self.pending_seek = None;
+                    let to = to.clamp(0.0, self.snapshot.duration.max(0.0));
+                    let mode = if fast { MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE } else { MF_MEDIA_ENGINE_SEEK_MODE_NORMAL };
+                    let _ = self.engine.SetCurrentTimeEx(to, mode);
+                    self.snapshot.ended = false;
+                }
+            }
+
+            let mut new_frame = false;
+            if self.snapshot.has_video {
+                let mut pts = 0i64;
+                let hr = (Interface::vtable(&self.engine).base__.OnVideoStreamTick)(Interface::as_raw(&self.engine), &mut pts);
+                // S_OK means a new frame is ready; S_FALSE means nothing new.
+                if hr.0 == 0 {
+                    self.has_frame = true;
+                }
+                if hr.0 == 0 || (self.redraw && self.has_frame) {
+                    self.redraw = false;
+                    if let Some(frame) = self.read_frame() {
+                        *self.shared.frame.lock().unwrap() = Some(frame);
+                        new_frame = true;
+                    }
+                }
+            }
+
+            let duration = self.engine.GetDuration();
+            self.snapshot.duration = if duration.is_finite() { duration } else { 0.0 };
+            self.snapshot.position = self.engine.GetCurrentTime();
+            self.snapshot.paused = self.engine.IsPaused().as_bool();
+            self.snapshot.ended = self.engine.IsEnded().as_bool();
+
+            // Audio-only files still need the clock to move a few times a second.
+            let clock_due = self.last_publish.elapsed() >= Duration::from_millis(200);
+            self.publish(new_frame || clock_due);
+        }
+    }
+
+    fn publish(&mut self, force: bool) {
+        let mut state = self.shared.state.lock().unwrap();
+        let changed = state.status != self.snapshot.status
+            || state.paused != self.snapshot.paused
+            || state.ended != self.snapshot.ended
+            || state.duration != self.snapshot.duration
+            || state.video_size != self.snapshot.video_size
+            || (!self.playing() && state.position != self.snapshot.position);
+        if force || changed {
+            *state = self.snapshot.clone();
+            drop(state);
+            self.last_publish = Instant::now();
+            let _ = self.wake.try_send(());
+        }
+    }
+
+    fn target_size(&self) -> Option<(u32, u32)> {
+        Some(output_size(self.display_size()?, self.viewport, self.rotation))
+    }
+
+    fn ensure_targets(&mut self, width: u32, height: u32) -> windows::core::Result<()> {
+        if self.targets.as_ref().is_some_and(|t| t.width == width && t.height == height) {
+            return Ok(());
+        }
+        self.targets = None;
+        let mut desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut render_target = None;
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut render_target))? };
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        let mut staging = None;
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut staging))? };
+        self.targets = Some(Targets {
+            width,
+            height,
+            render_target: render_target.unwrap(),
+            staging: staging.unwrap(),
+        });
+        Ok(())
+    }
+
+    fn read_frame(&mut self) -> Option<Frame> {
+        let (w, h) = self.target_size()?;
+        self.ensure_targets(w, h).ok()?;
+        let targets = self.targets.as_ref()?;
+        unsafe {
+            let dst = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+            let border = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
+            self.engine
+                .TransferVideoFrame(&targets.render_target, None, &dst, Some(&border))
+                .ok()?;
+            self.context.CopyResource(&targets.staging, &targets.render_target);
+
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context.Map(&targets.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
+            let pitch = mapped.RowPitch as usize;
+            let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * h as usize);
+            let frame = copy_rotated(src, pitch, w, h, self.rotation);
+            self.context.Unmap(&targets.staging, 0);
+
+            let mut frame = frame;
+            let fix = *self.fix_alpha.get_or_insert_with(|| frame.data.get(3).is_some_and(|&a| a == 0));
+            if fix {
+                for px in frame.data.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+            }
+            Some(frame)
+        }
+    }
+
+    fn shutdown(&mut self) {
+        unsafe {
+            let _ = self.engine.Shutdown();
+        }
+    }
+}
+

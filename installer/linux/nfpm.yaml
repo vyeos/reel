@@ -1,0 +1,80 @@
+# nfpm config for Ember's Linux packages (ember-linux-x64.deb and .rpm).
+# The release workflow runs it from the repository root after building Ember:
+#
+#   VERSION=0.1.0 nfpm package -f installer/linux/nfpm.yaml -p deb -t ember-linux-x64.deb
+#
+# Installs to /usr: the app menu entry and icon, "Open With" for video and
+# audio, and `ember` on PATH. Remove with the package manager
+# (sudo apt remove ember).
+
+name: ember
+arch: amd64
+platform: linux
+version: ${VERSION}
+version_schema: semver
+release: "1"
+section: video
+priority: optional
+maintainer: vyeos
+description: |
+  A minimal, fast video player.
+  Ember plays video through GStreamer and draws its interface with GPUI:
+  a seek bar that shows the time under the pointer, speed control, rotation,
+  full screen and keyboard shortcuts for everything.
+homepage: https://github.com/vyeos/ember
+license: MIT
+
+contents:
+  - src: target/release/ember
+    dst: /usr/bin/ember
+    file_info:
+      mode: 0755
+  - src: assets/linux/ember.desktop
+    dst: /usr/share/applications/ember.desktop
+    file_info:
+      mode: 0644
+  - src: assets/brand/logo.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/ember.svg
+    file_info:
+      mode: 0644
+  - src: assets/brand/icon-512.png
+    dst: /usr/share/icons/hicolor/512x512/apps/ember.png
+    file_info:
+      mode: 0644
+
+# GStreamer does the decoding. base + good cover MP4/H.264 via the system's
+# codecs on most desktops; libav and bad add everything else (HEVC, AV1, VP9
+# in more containers, older formats). GPUI's own run-time libraries follow.
+overrides:
+  deb:
+    depends:
+      - libgstreamer1.0-0
+      - libgstreamer-plugins-base1.0-0
+      - gstreamer1.0-plugins-base
+      - gstreamer1.0-plugins-good
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libxcb1
+      - libfontconfig1
+      - libfreetype6
+      - libvulkan1
+    recommends:
+      - gstreamer1.0-libav
+      - gstreamer1.0-plugins-bad
+      - gstreamer1.0-pulseaudio
+  rpm:
+    depends:
+      - gstreamer1
+      - gstreamer1-plugins-base
+      - gstreamer1-plugins-good
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libwayland-client
+      - libxcb
+      - fontconfig
+      - freetype
+      - vulkan-loader
+    recommends:
+      - gstreamer1-plugin-libav
+      - gstreamer1-plugins-bad-free

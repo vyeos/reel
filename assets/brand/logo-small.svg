@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- The Ember mark simplified for 16-32 px: tile, flame, one spark. -->
+  <rect x="0" y="0" width="256" height="256" rx="60" fill="#1b1e24"/>
+  <g transform="translate(128 128) scale(1.22) translate(-124 -120)">
+    <path fill="#e8853d" d="M 202 128 C 202 134, 198 138, 192 141 L 124 180 C 104 190, 84 186, 68 172 C 64 168, 62 164, 60 160 C 76 166, 92 162, 100 150 C 90 146, 76 134, 60 112 C 78 120, 92 120, 102 112 C 96 96, 78 72, 46 50 C 78 54, 104 64, 122 76 L 192 115 C 198 118, 202 122, 202 128 Z"/>
+    <circle cx="50" cy="88" r="8" fill="#f6a865"/>
+  </g>
+</svg>

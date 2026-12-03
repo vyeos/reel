@@ -1,0 +1,82 @@
+<p align="center"><img src="assets/brand/logo.svg" width="96" alt="Ember logo"></p>
+
+# Ember
+
+A minimal, fast video player for the desktop, written in Rust with
+[GPUI](https://gpui.rs). Runs on Windows, macOS and Linux.
+
+<p align="center">
+  <img src="docs/screenshots/playing.png" alt="Ember paused on a dusk landscape, with the seek bar and controls below" width="900">
+</p>
+
+## Features
+
+| Feature | Details |
+| --- | --- |
+| Open | File picker, drag and drop, `ember clip.mp4`, Open with |
+| Playback | Play/pause, seek 5 s / 10 s, frame step, scrubbing with the time under the pointer |
+| Speed | 0.25× to 3× |
+| View | Full screen with auto-hiding controls, rotate in 90° steps |
+| Audio | Volume, mute, mouse-wheel volume |
+| Shortcuts | Press `?` in the app for the full list |
+
+On macOS, Ctrl is ⌘.
+
+| Shortcuts | Speed |
+| --- | --- |
+| <img src="docs/screenshots/shortcuts.png" alt="The keyboard shortcuts panel over a paused video" width="440"> | <img src="docs/screenshots/speed.png" alt="The playback speed menu with 1.5x selected" width="440"> |
+
+Decoding is done by the system, in hardware where it can: Media Foundation on
+Windows, AVFoundation on macOS and GStreamer on Linux. Frames are scaled on
+the GPU to the size they're shown at before Ember reads them, so a 4K file in
+a small window costs what a small video does.
+
+## Install
+
+Download the installer for your system from the
+[latest release](https://github.com/vyeos/ember/releases/latest):
+
+| System | Download | |
+| --- | --- | --- |
+| Windows (x64) | [ember-windows-x64-setup.exe](https://github.com/vyeos/ember/releases/latest/download/ember-windows-x64-setup.exe) | Run it. No admin rights needed. |
+| macOS (Apple Silicon and Intel) | [ember-macos.dmg](https://github.com/vyeos/ember/releases/latest/download/ember-macos.dmg) | Open it and drag Ember to Applications. |
+| Ubuntu, Debian | [ember-linux-x64.deb](https://github.com/vyeos/ember/releases/latest/download/ember-linux-x64.deb) | `sudo apt install ./ember-linux-x64.deb` |
+| Fedora, openSUSE | [ember-linux-x64.rpm](https://github.com/vyeos/ember/releases/latest/download/ember-linux-x64.rpm) | `sudo dnf install ./ember-linux-x64.rpm` |
+
+Or from a terminal (run again to update):
+
+```powershell
+irm https://raw.githubusercontent.com/vyeos/ember/main/scripts/install.ps1 | iex
+```
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/vyeos/ember/main/scripts/install.sh | sh
+```
+
+The macOS app isn't notarized, so the first time, open **System Settings →
+Privacy & Security** and click **Open Anyway** next to Ember (the terminal
+install skips this).
+
+**Formats.** Whatever the system can decode. Windows plays MP4, MKV, MOV, AVI
+and WMV out of the box; HEVC, VP9 and AV1 need their free extensions from the
+Microsoft Store. macOS plays MP4, MOV and M4V. On Linux, install
+`gstreamer1.0-libav` (Fedora: `gstreamer1-plugin-libav`) for the widest
+support.
+
+## Build
+
+```sh
+cargo run --release -- path/to/video.mp4
+```
+
+Linux needs the GStreamer development packages
+(`libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`) and GPUI's usual
+X11/Wayland ones; see [`release.yml`](.github/workflows/release.yml).
+
+## Status
+
+Windows is the platform Ember is developed and tested on. The macOS and Linux
+backends build in CI but haven't had much real-world use yet; issues welcome.
+
+Icons are from [Lucide](https://lucide.dev) (ISC, see
+`assets/icons/LICENSE-LUCIDE`). Ember is MIT licensed.
