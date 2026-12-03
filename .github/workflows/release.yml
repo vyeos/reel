@@ -95,6 +95,9 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
+          # The runner image ships LLVM's libunwind-14-dev, which conflicts with the
+          # libunwind-dev that libgstreamer1.0-dev needs.
+          sudo apt-get remove -y libunwind-14-dev || true
           sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev rpm
