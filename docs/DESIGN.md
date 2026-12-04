@@ -91,6 +91,26 @@ Cool charcoal surfaces with one warm accent. Per app, change only the accent
 The accent marks state ("this is on", "this is selected", "you are here").
 Don't use it for decoration.
 
+### Themes
+
+The values above are **Charcoal**, the default theme. The Settings panel
+(`Ctrl ,`, the sliders button in the title bar) offers three more built in
+(Midnight, Graphite and the light Paper) and an accent on top of any of
+them: the app's own, or one of seven shared ones (Cyan, Blue, Violet, Rose,
+Orange, Amber, Green). A theme can apply to all three apps or to this one
+only.
+
+- **Saving** a theme puts it in the shared library, so Still, Reel and Leaf
+  all list it. An accent picked on top of a theme isn't saved until you
+  save it.
+- **Export** writes the theme as a plain-text `.theme` file to send to
+  someone; **Import** adds one to the library. The format is in
+  `src/family/palette.rs`.
+- Light themes darken the accent to keep it readable on light surfaces.
+  Code never names a color itself: it calls `theme::*`, which reads the
+  theme in use, so a new color goes in `Palette` (or is worked out in
+  `Look::new`) for every app at once.
+
 ## Shape and spacing
 
 - **The main window keeps the system's corner radius.** Don't draw your own

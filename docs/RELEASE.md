@@ -161,6 +161,28 @@ curl -fsSL https://raw.githubusercontent.com/<owner>/<app>/main/scripts/install.
   just built.
 - Exit with a clear message on unsupported CPUs or systems.
 
+## Updates
+
+The apps update themselves from these releases (`src/family/update.rs`):
+
+1. A few seconds after starting, then every six hours, the app asks where
+   `github.com/<repo>/releases/latest` redirects and reads the version from
+   the tag. The request goes through the system's `curl`, so the apps carry
+   no TLS library.
+2. If the release is newer, the app downloads the file matching how it was
+   installed (the setup exe, the Windows zip, the dmg or the Linux
+   tar.gz) and checks it against the release's `SHA256SUMS`, which the
+   release job writes. A release without that file can't be installed by
+   the app.
+3. The title bar then shows **Update to x.y.z**. Clicking it hands over:
+   on Windows, the setup exe runs silently with `/RELAUNCH=1` (the
+   installer's `[Run]` section starts the app again); the zip, the `.app`
+   bundle and install.sh's copy are swapped in place and restarted.
+
+Copies a package manager installed (.deb, .rpm) and development builds only
+announce a release, with a link to its page. Settings has a switch to turn
+the checks off for all three apps.
+
 ## App icon
 
 `build.rs` renders `assets/brand/logo.svg` with `resvg` at build time:

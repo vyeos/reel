@@ -8,6 +8,10 @@ use gpui::{prelude::*, *};
 
 use crate::clip;
 use crate::engine::{Command, CommandSender, Engine, Snapshot, Status};
+use crate::family::{
+    self,
+    panel::{Closed, Settings},
+};
 use crate::theme::{self, MONO_FONT, UI_FONT};
 
 actions!(
@@ -33,6 +37,7 @@ actions!(
         FrameBack,
         Restart,
         ToggleHelp,
+        ToggleSettings,
         Quit,
         ToggleClip,
         MarkStart,
@@ -58,6 +63,7 @@ const FORMATS: &str = "MP4  MKV  MOV  WEBM  AVI  OGG  MP3  FLAC";
 const OPEN_KEYS: &str = if cfg!(target_os = "macos") { "Cmd O" } else { "Ctrl O" };
 const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "Cmd S" } else { "Ctrl S" };
 const TRIM_KEYS: &str = if cfg!(target_os = "macos") { "Cmd T" } else { "Ctrl T" };
+const SETTINGS_KEYS: &str = if cfg!(target_os = "macos") { "Cmd ," } else { "Ctrl ," };
 
 /// (key, description) pairs shown in the shortcuts panel, grouped.
 const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
@@ -87,6 +93,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("R / Shift R", "Rotate"),
             (OPEN_KEYS, "Open file"),
             ("?", "This panel"),
+            (SETTINGS_KEYS, "Theme and updates"),
         ],
     ),
     (
@@ -127,6 +134,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-o", Open, ctx),
         KeyBinding::new("shift-/", ToggleHelp, ctx),
         KeyBinding::new("?", ToggleHelp, ctx),
+        KeyBinding::new("secondary-,", ToggleSettings, ctx),
         KeyBinding::new("c", ToggleClip, ctx),
         KeyBinding::new("i", MarkStart, ctx),
         KeyBinding::new("o", MarkEnd, ctx),
@@ -236,6 +244,10 @@ pub struct Player {
 
     speed_menu: bool,
     help: bool,
+    /// Theme and updates (shared with Still and Leaf, see [`crate::family`]).
+    settings: Entity<Settings>,
+    settings_open: bool,
+    _settings_events: [Subscription; 2],
     /// Clip marks; `Some` while the clip bar is shown.
     clip: Option<ClipRange>,
     export: Option<Export>,
@@ -263,6 +275,15 @@ pub struct Player {
 
 impl Player {
     pub fn new(initial: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let settings = cx.new(|cx| Settings::new(&crate::APP, cx));
+        let settings_events = [
+            cx.subscribe(&settings, |this, _, _: &Closed, cx| {
+                this.settings_open = false;
+                cx.notify();
+            }),
+            // The title bar shows the update button.
+            cx.observe(&settings, |_, _, cx| cx.notify()),
+        ];
         let (wake_tx, wake_rx) = flume::bounded::<()>(1);
         let engine = Engine::spawn(wake_tx);
         let commands = engine.sender();
@@ -310,6 +331,9 @@ impl Player {
             viewport: Rc::default(),
             speed_menu: false,
             help: false,
+            settings,
+            settings_open: false,
+            _settings_events: settings_events,
             clip: None,
             export: None,
             trim_confirm: None,
@@ -504,9 +528,18 @@ impl Player {
         cx.notify();
     }
 
+    fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        self.help = false;
+        self.speed_menu = false;
+        cx.notify();
+    }
+
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.help {
             self.help = false;
+        } else if self.settings_open {
+            self.settings_open = false;
         } else if self.speed_menu {
             self.speed_menu = false;
         } else if self.trim_confirm.is_some() {
@@ -798,6 +831,7 @@ impl Player {
                     && !player.controls_hovered
                     && !player.speed_menu
                     && !player.help
+                    && !player.settings_open
                     && player.drag.is_none();
                 if idle && player.chrome_visible {
                     player.chrome_visible = false;
@@ -982,8 +1016,10 @@ impl Render for Player {
             }))
             .on_action(cx.listener(|this, _: &ToggleHelp, _, cx| {
                 this.help = !this.help;
+                this.settings_open = false;
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| this.toggle_settings(cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 if let Some(path) = paths.paths().first() {
                     this.open(path.clone(), cx);
@@ -1082,7 +1118,7 @@ impl Player {
                         .path(format!("icons/{icon}.svg"))
                         .size(px(16.))
                         .text_color(theme::text_muted())
-                        .group_hover(id, |s| s.text_color(gpui::white())),
+                        .group_hover(id, move |s| s.text_color(if close { gpui::white() } else { theme::text() })),
                 )
         };
 
@@ -1139,6 +1175,9 @@ impl Player {
                     .items_center()
                     .gap(px(2.))
                     .pr(px(8.))
+                    .when_some(family::panel::update_button(&self.settings, cx), |d, button| {
+                        d.child(div().mr(px(6.)).child(button))
+                    })
                     .child(
                         icon_button("tb-open", "folder", false)
                             .occlude()
@@ -1151,8 +1190,15 @@ impl Player {
                             .tooltip(tip("Keyboard shortcuts", Some("?")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.help = !this.help;
+                                this.settings_open = false;
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        icon_button("tb-settings", "settings", self.settings_open)
+                            .occlude()
+                            .tooltip(tip("Theme and updates", Some(SETTINGS_KEYS)))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
                     ),
             )
             .when(own_buttons, |d| {
@@ -1247,6 +1293,7 @@ impl Player {
             .when_some(self.osd.clone(), |d, text| d.child(render_osd(text, self.osd_gen)))
             .when(fullscreen, |d| d.child(self.render_overlay(window, cx)))
             .when(self.help, |d| d.child(self.render_help(cx)))
+            .when(self.settings_open, |d| d.child(self.settings.clone()))
             .when_some(self.render_trim_confirm(cx), |d, panel| d.child(panel))
     }
 

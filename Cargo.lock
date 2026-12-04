@@ -4618,7 +4618,7 @@ dependencies = [
 
 [[package]]
 name = "reel"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "block2",
@@ -4638,6 +4638,7 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation",
  "resvg",
+ "sha2 0.10.9",
  "windows 0.61.3",
  "windows-core 0.61.2",
 ]

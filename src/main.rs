@@ -4,7 +4,8 @@
 //!   AVFoundation, GStreamer) behind one API
 //! - [`player`]: the GPUI view (title bar, stage, controls, menus, shortcuts)
 //! - [`clip`]: saving a range of the file as a new clip, or trimming it
-//! - [`theme`]: colors and fonts
+//! - [`theme`]: colors and fonts, from the theme in use
+//! - [`family`]: what Reel shares with Still and Leaf: themes, updates, the Settings panel
 //! - [`platform`]: app id, macOS menu bar and Dock icon, "Open with" paths
 //! - [`assets`]: embedded icons and fonts
 
@@ -14,6 +15,7 @@
 mod assets;
 mod clip;
 mod engine;
+mod family;
 mod platform;
 mod player;
 mod theme;
@@ -27,6 +29,10 @@ use gpui::{
 
 use crate::assets::Assets;
 use crate::player::Player;
+
+/// Reel as the shared code ([`family`]) knows it.
+pub static APP: family::AppInfo =
+    family::AppInfo { name: "Reel", slug: "reel", repo: "vyeos/reel", accent: theme::ACCENT };
 
 fn main() {
     let initial = std::env::args_os().nth(1).map(PathBuf::from);

@@ -203,5 +203,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The apps check what they download against this (src/family/update.rs).
+          (cd dist && sha256sum -- * > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
             --title "Reel ${GITHUB_REF_NAME#v}" --generate-notes
