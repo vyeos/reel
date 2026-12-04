@@ -1,38 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <!-- Reel: a play arrow made of fire. The leading point burns hottest, the
-       trailing edge breaks into three uneven flame tongues, and sparks drift
-       out of the gap. -->
-  <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#23262e"/>
-      <stop offset="1" stop-color="#111317"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="156" cy="128" r="110" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#e8853d" stop-opacity="0.28"/>
-      <stop offset="1" stop-color="#e8853d" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="flame" x1="46" y1="180" x2="202" y2="110" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#a8371a"/>
-      <stop offset="0.5" stop-color="#e2783a"/>
-      <stop offset="1" stop-color="#f6a85e"/>
-    </linearGradient>
-    <radialGradient id="core" cx="172" cy="128" r="56" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#fff1d6" stop-opacity="0.95"/>
-      <stop offset="0.45" stop-color="#ffc98a" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#ffc98a" stop-opacity="0"/>
-    </radialGradient>
-    <clipPath id="shape"><path d="M 202 128 C 202 134, 198 138, 192 141 L 124 180 C 104 190, 84 186, 68 172 C 64 168, 62 164, 60 160 C 76 166, 92 162, 100 150 C 90 146, 76 134, 60 112 C 78 120, 92 120, 102 112 C 96 96, 78 72, 46 50 C 78 54, 104 64, 122 76 L 192 115 C 198 118, 202 122, 202 128 Z"/></clipPath>
-  </defs>
-
-  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
-  <rect x="8.5" y="8.5" width="239" height="239" rx="55.5" fill="none" stroke="#ffffff" stroke-opacity="0.07"/>
-  <circle cx="156" cy="128" r="110" fill="url(#glow)"/>
-
-  <g transform="translate(4 8)">
-    <path fill="url(#flame)" d="M 202 128 C 202 134, 198 138, 192 141 L 124 180 C 104 190, 84 186, 68 172 C 64 168, 62 164, 60 160 C 76 166, 92 162, 100 150 C 90 146, 76 134, 60 112 C 78 120, 92 120, 102 112 C 96 96, 78 72, 46 50 C 78 54, 104 64, 122 76 L 192 115 C 198 118, 202 122, 202 128 Z"/>
-    <rect x="100" y="60" width="110" height="136" fill="url(#core)" clip-path="url(#shape)"/>
-    <circle cx="52" cy="88" r="5.5" fill="#f2a062"/>
-    <circle cx="32" cy="74" r="3.6" fill="#e8853d" fill-opacity="0.85"/>
-    <circle cx="26" cy="98" r="2.3" fill="#e8853d" fill-opacity="0.6"/>
+  <!-- Reel: a film reel punched out of one disc. Flat shapes in the accent on
+       the shared charcoal tile, like Still and Leaf. -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#1b1e24"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="55.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <g fill="#e8853d">
+  <path fill-rule="evenodd" d="M44 128a84 84 0 1 0 168 0a84 84 0 1 0-168 0Z M108 82a20 20 0 1 0 40 0a20 20 0 1 0-40 0Z M151.7 113.8a20 20 0 1 0 40 0a20 20 0 1 0-40 0Z M135 165.2a20 20 0 1 0 40 0a20 20 0 1 0-40 0Z M81 165.2a20 20 0 1 0 40 0a20 20 0 1 0-40 0Z M64.3 113.8a20 20 0 1 0 40 0a20 20 0 1 0-40 0Z M119 128a9 9 0 1 0 18 0a9 9 0 1 0-18 0Z"/>
   </g>
 </svg>

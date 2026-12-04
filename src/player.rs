@@ -2190,8 +2190,7 @@ impl Player {
 // ----- small building blocks -------------------------------------------------
 
 fn brand_mark() -> impl IntoElement {
-    // The flame mark's view box is 190x150.
-    svg().flex_none().path("icons/reel.svg").w(px(19.)).h(px(15.)).text_color(theme::accent())
+    svg().flex_none().path("icons/reel.svg").size(px(15.)).text_color(theme::accent())
 }
 
 /// Small label in tracked capitals. GPUI has no letter spacing, so each letter is its own box.

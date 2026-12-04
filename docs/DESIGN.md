@@ -63,6 +63,10 @@ Material or similar: the house look relies on these rules.
 - Colors come from the element (`text_color`), never from the SVG.
 - The window caption buttons (minimize, maximize, close) are thinner still
   (1 px) and follow the platform's look.
+- The app icon and brand mark are the one filled shape: a film reel punched
+  out of one disc (`assets/brand/logo.svg`, and `icons/reel.svg` at 15 px
+  in the accent). Still and Leaf share the same charcoal tile and flat
+  style: a sun on still water, and a leaf split by its midrib.
 
 ## Color
 
