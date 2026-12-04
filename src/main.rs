@@ -3,6 +3,7 @@
 //! - [`engine`]: playback, one native backend per OS (Media Foundation,
 //!   AVFoundation, GStreamer) behind one API
 //! - [`player`]: the GPUI view (title bar, stage, controls, menus, shortcuts)
+//! - [`clip`]: saving a range of the file as a new clip, or trimming it
 //! - [`theme`]: colors and fonts
 //! - [`platform`]: app id, macOS menu bar and Dock icon, "Open with" paths
 //! - [`assets`]: embedded icons and fonts
@@ -11,6 +12,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assets;
+mod clip;
 mod engine;
 mod platform;
 mod player;

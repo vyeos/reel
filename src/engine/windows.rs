@@ -81,14 +81,35 @@ struct Targets {
     staging: ID3D11Texture2D,
 }
 
+fn create_engine(manager: &IMFDXGIDeviceManager, tx: Sender<Msg>) -> windows::core::Result<IMFMediaEngineEx> {
+    unsafe {
+        let notify: IMFMediaEngineNotify = Notify { tx: Mutex::new(tx) }.into();
+
+        let mut attributes = None;
+        MFCreateAttributes(&mut attributes, 3)?;
+        let attributes = attributes.unwrap();
+        attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, manager)?;
+        attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
+        attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32)?;
+
+        let factory: IMFMediaEngineClassFactory =
+            CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
+        let engine = factory.CreateInstance(0, &attributes)?.cast::<IMFMediaEngineEx>()?;
+        engine.SetAutoPlay(false)?;
+        Ok(engine)
+    }
+}
+
 struct Backend {
+    /// For the notify callback of engines created after the first (see `release`).
+    tx: Sender<Msg>,
     shared: Arc<Shared>,
     wake: flume::Sender<()>,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     output: Option<IDXGIOutput>,
     engine: IMFMediaEngineEx,
-    _manager: IMFDXGIDeviceManager,
+    manager: IMFDXGIDeviceManager,
     targets: Option<Targets>,
 
     loaded: bool,
@@ -141,28 +162,17 @@ impl Backend {
             let manager = manager.unwrap();
             manager.ResetDevice(&device, token)?;
 
-            let notify: IMFMediaEngineNotify = Notify { tx: Mutex::new(tx) }.into();
-
-            let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 3)?;
-            let attributes = attributes.unwrap();
-            attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &manager)?;
-            attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
-            attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32)?;
-
-            let factory: IMFMediaEngineClassFactory =
-                CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
-            let engine = factory.CreateInstance(0, &attributes)?.cast::<IMFMediaEngineEx>()?;
-            engine.SetAutoPlay(false)?;
+            let engine = create_engine(&manager, tx.clone())?;
 
             Ok(Self {
+                tx,
                 shared,
                 wake,
                 device,
                 context,
                 output,
                 engine,
-                _manager: manager,
+                manager,
                 targets: None,
                 loaded: false,
                 snapshot: Snapshot::default(),
@@ -262,6 +272,7 @@ impl Backend {
                         self.redraw = true;
                     }
                 }
+                Command::Release => self.release(),
                 _ => {}
             }
         }
@@ -281,6 +292,33 @@ impl Backend {
             self.snapshot.status = Status::Error(format!("Could not open the file ({})", err.message()));
             self.publish(true);
         }
+    }
+
+    /// The Media Engine keeps its file open until it is shut down, so letting go
+    /// of the file means swapping in a fresh engine.
+    fn release(&mut self) {
+        let volume = unsafe { self.engine.GetVolume() };
+        let muted = unsafe { self.engine.GetMuted().as_bool() };
+        let rate = unsafe { self.engine.GetDefaultPlaybackRate() };
+        unsafe {
+            let _ = self.engine.Shutdown();
+        }
+        self.loaded = false;
+        self.has_frame = false;
+        self.pending_seek = None;
+        self.fix_alpha = None;
+        self.snapshot = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
+        *self.shared.frame.lock().unwrap() = None;
+        match create_engine(&self.manager, self.tx.clone()) {
+            Ok(engine) => unsafe {
+                let _ = engine.SetVolume(volume);
+                let _ = engine.SetMuted(muted);
+                let _ = engine.SetDefaultPlaybackRate(rate);
+                self.engine = engine;
+            },
+            Err(err) => self.snapshot.status = Status::Error(format!("Could not restart the video engine ({err})")),
+        }
+        self.publish(true);
     }
 
     fn handle_event(&mut self, event: u32) {

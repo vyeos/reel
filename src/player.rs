@@ -1,11 +1,12 @@
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{prelude::*, *};
 
+use crate::clip;
 use crate::engine::{Command, CommandSender, Engine, Snapshot, Status};
 use crate::theme::{self, MONO_FONT, UI_FONT};
 
@@ -33,6 +34,12 @@ actions!(
         Restart,
         ToggleHelp,
         Quit,
+        ToggleClip,
+        MarkStart,
+        MarkEnd,
+        SaveClip,
+        TrimFile,
+        Confirm,
     ]
 );
 
@@ -49,6 +56,8 @@ const FORMATS: &str = "MP4  MOV  M4V  MP3  M4A  WAV  FLAC";
 const FORMATS: &str = "MP4  MKV  MOV  WEBM  AVI  OGG  MP3  FLAC";
 
 const OPEN_KEYS: &str = if cfg!(target_os = "macos") { "Cmd O" } else { "Ctrl O" };
+const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "Cmd S" } else { "Ctrl S" };
+const TRIM_KEYS: &str = if cfg!(target_os = "macos") { "Cmd T" } else { "Ctrl T" };
 
 /// (key, description) pairs shown in the shortcuts panel, grouped.
 const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
@@ -80,6 +89,15 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("?", "This panel"),
         ],
     ),
+    (
+        "Clip",
+        &[
+            ("C", "Show clip marks"),
+            ("I / O", "Mark start / end"),
+            (SAVE_KEYS, "Save clip as new file"),
+            (TRIM_KEYS, "Trim file to clip"),
+        ],
+    ),
 ];
 
 pub fn bind_keys(cx: &mut App) {
@@ -109,6 +127,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-o", Open, ctx),
         KeyBinding::new("shift-/", ToggleHelp, ctx),
         KeyBinding::new("?", ToggleHelp, ctx),
+        KeyBinding::new("c", ToggleClip, ctx),
+        KeyBinding::new("i", MarkStart, ctx),
+        KeyBinding::new("o", MarkEnd, ctx),
+        KeyBinding::new("secondary-s", SaveClip, ctx),
+        KeyBinding::new("secondary-t", TrimFile, ctx),
+        KeyBinding::new("enter", Confirm, ctx),
         KeyBinding::new("secondary-q", Quit, None),
         KeyBinding::new("secondary-w", Quit, None),
     ]);
@@ -118,6 +142,70 @@ pub fn bind_keys(cx: &mut App) {
 enum Drag {
     Seek,
     Volume,
+    ClipStart,
+    ClipEnd,
+}
+
+/// The marked part of the file, in seconds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct ClipRange {
+    start: f64,
+    end: f64,
+}
+
+impl ClipRange {
+    fn len(&self) -> f64 {
+        self.end - self.start
+    }
+
+    fn valid(&self) -> bool {
+        self.len() >= clip::MIN_LENGTH
+    }
+
+    /// Moves one end to `at`, pushing the other out of the way if they would cross.
+    fn set(&mut self, end: bool, at: f64, duration: f64) {
+        let at = at.clamp(0.0, duration);
+        if end {
+            self.end = at;
+            if !self.valid() {
+                self.start = 0.0;
+            }
+        } else {
+            self.start = at;
+            if !self.valid() {
+                self.end = duration;
+            }
+        }
+    }
+}
+
+enum ExportKind {
+    Save,
+    /// Replace `original` with the clip, saved as `target` (the same path unless
+    /// the original's container can't be written).
+    Trim { original: PathBuf, target: PathBuf },
+}
+
+struct Export {
+    job: clip::Job,
+    kind: ExportKind,
+    dest: PathBuf,
+}
+
+/// A trim waiting for the user to confirm it.
+struct TrimConfirm {
+    headline: SharedString,
+    detail: SharedString,
+    request: clip::Request,
+    original: PathBuf,
+    target: PathBuf,
+}
+
+/// What the clip bar says after an export.
+enum ClipNote {
+    Saved(PathBuf),
+    Trimmed,
+    Failed(SharedString),
 }
 
 pub struct Player {
@@ -127,6 +215,8 @@ pub struct Player {
 
     title: SharedString,
     window_title: SharedString,
+    /// The open file.
+    source: Option<PathBuf>,
     snap: Snapshot,
     image: Option<Arc<RenderImage>>,
     /// Frames replaced since the last render; removed from the GPU atlas on the next render.
@@ -146,6 +236,13 @@ pub struct Player {
 
     speed_menu: bool,
     help: bool,
+    /// Clip marks; `Some` while the clip bar is shown.
+    clip: Option<ClipRange>,
+    export: Option<Export>,
+    trim_confirm: Option<TrimConfirm>,
+    /// A trim has been written and is waiting to replace the original.
+    replacing: bool,
+    clip_note: Option<ClipNote>,
     osd: Option<SharedString>,
     osd_gen: usize,
     osd_task: Option<Task<()>>,
@@ -197,6 +294,7 @@ impl Player {
             focus_handle: cx.focus_handle(),
             title: SharedString::default(),
             window_title: SharedString::default(),
+            source: None,
             snap: Snapshot::default(),
             image: None,
             retired: Vec::new(),
@@ -212,6 +310,11 @@ impl Player {
             viewport: Rc::default(),
             speed_menu: false,
             help: false,
+            clip: None,
+            export: None,
+            trim_confirm: None,
+            replacing: false,
+            clip_note: None,
             osd: None,
             osd_gen: 0,
             osd_task: None,
@@ -280,6 +383,17 @@ impl Player {
         if let Some(old) = self.image.take() {
             self.retired.push(old);
         }
+        // A trim in progress would replace the file that was open when it started:
+        // opening something else calls it off. A plain save carries on.
+        if let Some(export) = &self.export
+            && matches!(export.kind, ExportKind::Trim { .. })
+        {
+            export.job.cancel();
+        }
+        self.source = Some(path.clone());
+        self.trim_confirm = None;
+        self.clip = None;
+        self.clip_note = None;
         self.snap = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
         self.scrub = None;
         self.drag = None;
@@ -395,9 +509,232 @@ impl Player {
             self.help = false;
         } else if self.speed_menu {
             self.speed_menu = false;
+        } else if self.trim_confirm.is_some() {
+            self.trim_confirm = None;
+        } else if self.export.is_some() {
+            self.cancel_export();
+        } else if self.clip_bar_shown() && !self.busy() {
+            self.clip = None;
+            self.clip_note = None;
         } else if window.is_fullscreen() {
             window.toggle_fullscreen();
         }
+        cx.notify();
+    }
+
+    // ----- clips -----------------------------------------------------------
+
+    fn clip_available(&self) -> bool {
+        clip::SUPPORTED && self.ready() && self.snap.duration > 0.0 && self.source.is_some()
+    }
+
+    /// An export is running, about to run (awaiting confirmation) or finishing.
+    fn busy(&self) -> bool {
+        self.export.is_some() || self.replacing || self.trim_confirm.is_some()
+    }
+
+    /// The bar shows while there are marks, and also to report on an export
+    /// (a trim reopens the file, which clears the marks).
+    fn clip_bar_shown(&self) -> bool {
+        clip::SUPPORTED && (self.clip.is_some() || self.clip_note.is_some() || self.busy())
+    }
+
+    /// Shows the clip bar (marking from the playhead to the end) or hides it.
+    fn toggle_clip(&mut self, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        if self.clip_bar_shown() {
+            self.clip = None;
+        } else if self.clip_available() {
+            let duration = self.snap.duration;
+            let mut start = self.position().clamp(0.0, duration);
+            if duration - start < clip::MIN_LENGTH {
+                start = 0.0;
+            }
+            self.clip = Some(ClipRange { start, end: duration });
+        }
+        self.clip_note = None;
+        cx.notify();
+    }
+
+    fn mark(&mut self, end: bool, cx: &mut Context<Self>) {
+        if !self.clip_available() || self.busy() {
+            return;
+        }
+        let duration = self.snap.duration;
+        let at = self.position();
+        let mut range = self.clip.unwrap_or(ClipRange { start: 0.0, end: duration });
+        range.set(end, at, duration);
+        self.clip = Some(range);
+        self.clip_note = None;
+        let which = if end { "end" } else { "start" };
+        self.show_osd(format!("Clip {which}  {}", format_precise(at.clamp(0.0, duration), duration)), cx);
+        cx.notify();
+    }
+
+    /// The marks, when they make a clip that can be exported right now.
+    fn exportable(&self) -> Option<ClipRange> {
+        self.clip.filter(|r| r.valid() && self.clip_available() && !self.busy())
+    }
+
+    fn save_clip(&mut self, cx: &mut Context<Self>) {
+        let (Some(range), Some(source)) = (self.exportable(), self.source.clone()) else { return };
+        let has_video = self.snap.has_video;
+        let suggested = clip::suggested_path(&source, has_video);
+        let dir = suggested.parent().map(Path::to_path_buf).unwrap_or_default();
+        let name = suggested.file_name().map(|n| n.to_string_lossy().into_owned());
+        let answer = cx.prompt_for_new_path(&dir, name.as_deref());
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = answer.await else { return };
+            let dest = clip::with_clip_extension(path, has_video);
+            let request = clip::Request { source, dest, start: range.start, end: range.end };
+            this.update(cx, |player, cx| player.start_export(request, ExportKind::Save, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Asks before trimming, in a panel over the picture (see `render_trim_confirm`).
+    fn trim_file(&mut self, cx: &mut Context<Self>) {
+        let (Some(range), Some(source)) = (self.exportable(), self.source.clone()) else { return };
+        let has_video = self.snap.has_video;
+        let target = clip::trimmed_path(&source, has_video);
+        let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = file_name(&source);
+        if target != source && target.exists() {
+            self.clip_note = Some(ClipNote::Failed(
+                format!("Trimming would save {}, which already exists. Use Save clip instead.", file_name(&target)).into(),
+            ));
+            cx.notify();
+            return;
+        }
+
+        let duration = self.snap.duration;
+        let span = format!("{} to {}", format_precise(range.start, duration), format_precise(range.end, duration));
+        let detail = if target == source {
+            format!("Only {span} is kept; the rest is removed from the file. This can't be undone.")
+        } else {
+            format!(
+                "Only {span} is kept, saved as {}, and {name} is deleted. This can't be undone.",
+                file_name(&target)
+            )
+        };
+        self.help = false;
+        self.speed_menu = false;
+        self.trim_confirm = Some(TrimConfirm {
+            headline: format!("Trim {name}?").into(),
+            detail: detail.into(),
+            request: clip::Request {
+                source: source.clone(),
+                dest: clip::trim_scratch_path(&source, has_video),
+                start: range.start,
+                end: range.end,
+            },
+            original: source,
+            target,
+        });
+        cx.notify();
+    }
+
+    fn confirm_trim(&mut self, cx: &mut Context<Self>) {
+        if let Some(confirm) = self.trim_confirm.take() {
+            let kind = ExportKind::Trim { original: confirm.original, target: confirm.target };
+            self.start_export(confirm.request, kind, cx);
+        }
+    }
+
+    fn cancel_trim(&mut self, cx: &mut Context<Self>) {
+        if self.trim_confirm.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn start_export(&mut self, request: clip::Request, kind: ExportKind, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.clip_note = None;
+        let dest = request.dest.clone();
+        self.export = Some(Export { job: clip::start(request), kind, dest });
+        // The job runs on its own thread; check on it a few times a second.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(80)).await;
+                if this.update(cx, |player, cx| player.poll_export(cx)).unwrap_or(true) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cancel_export(&mut self) {
+        if let Some(export) = &self.export {
+            export.job.cancel();
+        }
+    }
+
+    /// Returns true once the export has finished.
+    fn poll_export(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(outcome) = self.export.as_ref().map(|e| e.job.poll()) else { return true };
+        cx.notify();
+        let Some(outcome) = outcome else { return false };
+        let export = self.export.take().unwrap();
+        match outcome {
+            clip::Outcome::Done => match export.kind {
+                ExportKind::Save => {
+                    self.clip_note = Some(ClipNote::Saved(export.dest));
+                    self.show_osd("Clip saved", cx);
+                }
+                ExportKind::Trim { original, target } => self.replace_with_trim(export.dest, original, target, cx),
+            },
+            clip::Outcome::Cancelled => self.show_osd("Cancelled", cx),
+            clip::Outcome::Failed(message) => self.clip_note = Some(ClipNote::Failed(message.into())),
+        }
+        true
+    }
+
+    /// Swaps the trimmed copy in for the original. The player has to let go of
+    /// the file first, which takes a moment, so the move is retried briefly.
+    fn replace_with_trim(&mut self, trimmed: PathBuf, original: PathBuf, target: PathBuf, cx: &mut Context<Self>) {
+        self.replacing = true;
+        self.engine.send(Command::Release);
+        cx.spawn(async move |this, cx| {
+            let mut result = Ok(());
+            for _ in 0..40 {
+                result = std::fs::rename(&trimmed, &target);
+                if result.is_ok() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(75)).await;
+            }
+            let result = result
+                .map_err(|err| {
+                    format!("Couldn't replace the original ({err}). The trimmed copy is at {}.", trimmed.display())
+                })
+                .and_then(|()| {
+                    if target != original {
+                        std::fs::remove_file(&original).map_err(|err| {
+                            format!("Saved the trimmed file, but couldn't delete the original ({err}).")
+                        })
+                    } else {
+                        Ok(())
+                    }
+                });
+            this.update(cx, |player, cx| {
+                player.replacing = false;
+                let reopen = if result.is_ok() || !original.exists() { target } else { original };
+                player.open(reopen, cx);
+                // The marks start fresh on the new file; the bar stays up with the outcome.
+                player.clip_note = Some(match result {
+                    Ok(()) => ClipNote::Trimmed,
+                    Err(message) => ClipNote::Failed(message.into()),
+                });
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -487,10 +824,47 @@ impl Player {
         self.update_drag(x, cx);
     }
 
+    /// A press on the seek bar grabs a clip mark when it lands on one, and seeks otherwise.
+    fn press_seek_bar(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let bounds = self.seek_bounds.get();
+        let duration = self.snap.duration;
+        let grabbed = self.clip.filter(|_| duration > 0.0 && !self.busy()).and_then(|range| {
+            let at = |t: f64| bounds.origin.x + bounds.size.width * (t / duration) as f32;
+            let distance = |t: f64| (f32::from(x - at(t))).abs();
+            let (to_start, to_end) = (distance(range.start), distance(range.end));
+            const REACH: f32 = 6.0;
+            match (to_start <= REACH, to_end <= REACH) {
+                (true, true) if to_end < to_start || x > at(range.end) => Some(Drag::ClipEnd),
+                (true, _) => Some(Drag::ClipStart),
+                (false, true) => Some(Drag::ClipEnd),
+                (false, false) => None,
+            }
+        });
+        self.begin_drag(grabbed.unwrap_or(Drag::Seek), x, cx);
+    }
+
     fn update_drag(&mut self, x: Pixels, cx: &mut Context<Self>) {
         match self.drag {
             Some(Drag::Seek) if self.ready() && self.snap.duration > 0.0 => {
                 let to = Self::fraction_in(self.seek_bounds.get(), x) * self.snap.duration;
+                self.scrub = Some(to);
+                self.engine.send(Command::Seek { to, fast: true });
+                cx.notify();
+            }
+            Some(drag @ (Drag::ClipStart | Drag::ClipEnd)) if self.ready() && self.snap.duration > 0.0 => {
+                let Some(range) = self.clip.as_mut() else { return };
+                let duration = self.snap.duration;
+                let at = Self::fraction_in(self.seek_bounds.get(), x) * duration;
+                // A dragged mark stops short of the other one instead of pushing it.
+                let to = if drag == Drag::ClipStart {
+                    range.start = at.min(range.end - clip::MIN_LENGTH).max(0.0);
+                    range.start
+                } else {
+                    range.end = at.max(range.start + clip::MIN_LENGTH).min(duration);
+                    range.end
+                };
+                self.clip_note = None;
+                // Show the frame under the mark while it moves.
                 self.scrub = Some(to);
                 self.engine.send(Command::Seek { to, fast: true });
                 cx.notify();
@@ -504,12 +878,12 @@ impl Player {
     }
 
     fn end_drag(&mut self, cx: &mut Context<Self>) {
-        if self.drag.take() == Some(Drag::Seek) {
-            if let Some(to) = self.scrub.take() {
-                self.engine.send(Command::Seek { to, fast: false });
-                self.snap.position = to;
-                self.snap.ended = false;
-            }
+        if matches!(self.drag.take(), Some(Drag::Seek | Drag::ClipStart | Drag::ClipEnd))
+            && let Some(to) = self.scrub.take()
+        {
+            self.engine.send(Command::Seek { to, fast: false });
+            self.snap.position = to;
+            self.snap.ended = false;
         }
         cx.notify();
     }
@@ -579,6 +953,12 @@ impl Render for Player {
             .on_action(cx.listener(|this, _: &SpeedReset, _, cx| this.set_rate(1.0, cx)))
             .on_action(cx.listener(|this, _: &RotateCw, _, cx| this.rotate(90, cx)))
             .on_action(cx.listener(|this, _: &RotateCcw, _, cx| this.rotate(270, cx)))
+            .on_action(cx.listener(|this, _: &ToggleClip, _, cx| this.toggle_clip(cx)))
+            .on_action(cx.listener(|this, _: &MarkStart, _, cx| this.mark(false, cx)))
+            .on_action(cx.listener(|this, _: &MarkEnd, _, cx| this.mark(true, cx)))
+            .on_action(cx.listener(|this, _: &SaveClip, _, cx| this.save_clip(cx)))
+            .on_action(cx.listener(|this, _: &TrimFile, _, cx| this.trim_file(cx)))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm_trim(cx)))
             .on_action(cx.listener(|this, _: &FrameStep, _, cx| {
                 if this.ready() {
                     this.engine.send(Command::FrameStep);
@@ -867,6 +1247,75 @@ impl Player {
             .when_some(self.osd.clone(), |d, text| d.child(render_osd(text, self.osd_gen)))
             .when(fullscreen, |d| d.child(self.render_overlay(window, cx)))
             .when(self.help, |d| d.child(self.render_help(cx)))
+            .when_some(self.render_trim_confirm(cx), |d, panel| d.child(panel))
+    }
+
+    /// The trim confirmation: a panel over the picture, with the file named and what happens to it.
+    fn render_trim_confirm(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let confirm = self.trim_confirm.as_ref()?;
+        Some(
+            div()
+                .id("trim-scrim")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(16.))
+                .bg(theme::scrim())
+                .occlude()
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_trim(cx)))
+                .child(
+                    div()
+                        .id("trim-panel")
+                        .w(px(400.))
+                        .max_w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .p(px(16.))
+                        .bg(theme::elevated())
+                        .border_1()
+                        .border_color(theme::border_strong())
+                        .rounded(px(4.))
+                        .shadow(vec![BoxShadow {
+                            color: hsla(220. / 360., 0.3, 0.04, 0.55),
+                            offset: point(px(0.), px(8.)),
+                            blur_radius: px(24.),
+                            spread_radius: px(-4.),
+                        }])
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(label("Trim file").text_color(theme::accent()))
+                        .child(
+                            div()
+                                .text_size(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_height(px(24.))
+                                .child(confirm.headline.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme::text_muted())
+                                .line_height(px(20.))
+                                .child(confirm.detail.clone()),
+                        )
+                        .child(
+                            div()
+                                .mt(px(4.))
+                                .flex()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(
+                                    ghost_button("trim-cancel", "Cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| this.cancel_trim(cx))),
+                                )
+                                .child(
+                                    primary_button("trim-confirm", "scissors", "Trim", Some("Enter"))
+                                        .on_click(cx.listener(|this, _, _, cx| this.confirm_trim(cx))),
+                                ),
+                        ),
+                ),
+        )
     }
 
     fn render_overlay(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -935,6 +1384,7 @@ impl Player {
             .pb(px(6.))
             .flex()
             .flex_col()
+            .when(self.clip_bar_shown(), |d| d.child(self.render_clip_bar(cx)))
             .child(self.render_seek_bar(cx))
             .child(
                 div()
@@ -980,6 +1430,14 @@ impl Player {
                             .child(div().text_color(theme::text_faint()).child(format_time(duration, duration))),
                     )
                     .child(div().flex_1())
+                    .when(clip::SUPPORTED, |d| {
+                        d.child(
+                            icon_button("clip", "scissors", self.clip_bar_shown())
+                                .when(!ready, |d| d.opacity(0.4))
+                                .tooltip(tip("Clip", Some("C")))
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_clip(cx))),
+                        )
+                    })
                     .child(self.render_speed(cx))
                     .child(
                         icon_button("rotate", "rotate", self.rotation != 0)
@@ -1004,6 +1462,10 @@ impl Player {
         let bounds_cell = self.seek_bounds.clone();
         let hover = self.seek_hover.filter(|_| duration > 0.0);
         let thickness = if active { px(5.) } else { px(3.) };
+        let clip_marks = self
+            .clip
+            .filter(|_| duration > 0.0)
+            .map(|r| ((r.start / duration).clamp(0.0, 1.0) as f32, (r.end / duration).clamp(0.0, 1.0) as f32));
 
         div()
             .id("seek")
@@ -1017,7 +1479,7 @@ impl Player {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.begin_drag(Drag::Seek, event.position.x, cx);
+                    this.press_seek_bar(event.position.x, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
@@ -1038,6 +1500,31 @@ impl Player {
                     .absolute()
                     .size_full(),
             )
+            .when_some(clip_marks, |d, (start, end)| {
+                // The marked part: a faint band behind the track, a hairline post at each end.
+                let post = |id: &'static str, at: f32, dragging: bool| {
+                    div()
+                        .id(id)
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(at))
+                        .ml(px(-1.))
+                        .w(px(2.))
+                        .bg(if dragging { theme::accent_hover() } else { theme::accent() })
+                };
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .bottom(px(2.))
+                        .left(relative(start))
+                        .w(relative(end - start))
+                        .bg(theme::accent_subtle()),
+                )
+                .child(post("clip-start-post", start, self.drag == Some(Drag::ClipStart)))
+                .child(post("clip-end-post", end, self.drag == Some(Drag::ClipEnd)))
+            })
             .child(
                 div()
                     .relative()
@@ -1108,6 +1595,187 @@ impl Player {
                         ),
                 )
             })
+    }
+
+    /// The row above the seek bar while clipping: the marks, the clip's length,
+    /// and saving or trimming (or how that went).
+    fn render_clip_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let duration = self.snap.duration;
+        let range = self.clip;
+        let can_export = self.exportable().is_some();
+
+        let mark = |id: &'static str, name: &'static str, at: Option<f64>, key: &'static str, end: bool| {
+            div()
+                .id(id)
+                .flex_none()
+                .h(px(26.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(3.))
+                .border_1()
+                .border_color(theme::border_strong())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::hover()))
+                .active(|s| s.bg(theme::active()))
+                .tooltip(tip(format!("Set {} to the playhead", name.to_lowercase()), Some(key)))
+                .on_click(cx.listener(move |this, _, _, cx| this.mark(end, cx)))
+                .child(div().text_color(theme::text_muted()).child(name))
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(px(12.))
+                        .text_color(theme::text())
+                        .child(at.map(|t| format_precise(t, duration)).unwrap_or_else(|| "–".into())),
+                )
+        };
+
+        let status: AnyElement = if let Some(export) = &self.export {
+            let verb = if matches!(export.kind, ExportKind::Trim { .. }) { "Trimming" } else { "Saving" };
+            let done = export.job.progress();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .w(px(120.))
+                        .h(px(3.))
+                        .rounded_full()
+                        .bg(theme::track())
+                        .child(div().h_full().w(relative(done)).rounded_full().bg(theme::accent())),
+                )
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(px(12.))
+                        .text_color(theme::text_muted())
+                        .child(format!("{verb} {:>3}%", (done * 100.0).round())),
+                )
+                .child(
+                    small_button("clip-cancel", "Cancel")
+                        .tooltip(tip("Stop and discard", Some("Esc")))
+                        .on_click(cx.listener(|this, _, _, _| this.cancel_export())),
+                )
+                .into_any_element()
+        } else if self.replacing {
+            div().text_color(theme::text_muted()).child("Replacing the original…").into_any_element()
+        } else {
+            let note = match &self.clip_note {
+                Some(ClipNote::Saved(path)) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let path = path.clone();
+                    Some(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .min_w_0()
+                            .child(svg().flex_none().path("icons/check.svg").size(px(14.)).text_color(theme::accent()))
+                            .child(div().truncate().text_color(theme::text_muted()).child(format!("Saved {name}")))
+                            .child(
+                                small_button("clip-reveal", "Show in folder")
+                                    .on_click(move |_, _, cx| cx.reveal_path(&path)),
+                            )
+                            .into_any_element(),
+                    )
+                }
+                Some(ClipNote::Trimmed) => Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(svg().flex_none().path("icons/check.svg").size(px(14.)).text_color(theme::accent()))
+                        .child(div().text_color(theme::text_muted()).child("Trimmed"))
+                        .into_any_element(),
+                ),
+                Some(ClipNote::Failed(message)) => Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .min_w_0()
+                        .child(svg().flex_none().path("icons/alert.svg").size(px(14.)).text_color(theme::accent()))
+                        .child(div().truncate().text_color(theme::text_muted()).child(message.clone()))
+                        .into_any_element(),
+                ),
+                None => None,
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_w_0()
+                .children(note)
+                .child(
+                    small_button("clip-trim", "Trim file")
+                        .when(!can_export, |d| d.opacity(0.4).cursor_default())
+                        .tooltip(tip("Keep only the clip, replacing the file", Some(TRIM_KEYS)))
+                        .on_click(cx.listener(|this, _, _, cx| this.trim_file(cx))),
+                )
+                .child(
+                    div()
+                        .id("clip-save")
+                        .flex_none()
+                        .h(px(26.))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(3.))
+                        .bg(theme::accent())
+                        .text_color(theme::on_accent())
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(can_export, |d| {
+                            d.cursor_pointer().hover(|s| s.bg(theme::accent_hover())).active(|s| s.opacity(0.9))
+                        })
+                        .when(!can_export, |d| d.opacity(0.4))
+                        .tooltip(tip("Save the clip as a new file", Some(SAVE_KEYS)))
+                        .on_click(cx.listener(|this, _, _, cx| this.save_clip(cx)))
+                        .child(svg().path("icons/scissors.svg").size(px(14.)).text_color(theme::on_accent()))
+                        .child("Save clip"),
+                )
+                .into_any_element()
+        };
+
+        div()
+            .h(px(36.))
+            .mb(px(2.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .border_b_1()
+            .border_color(theme::border())
+            .child(label("Clip").flex_none().mr(px(6.)).text_color(theme::accent()))
+            .child(mark("clip-start", "Start", range.map(|r| r.start), "I", false))
+            .child(mark("clip-end", "End", range.map(|r| r.end), "O", true))
+            .when_some(range, |d, r| {
+                d.child(
+                    div()
+                        .ml(px(6.))
+                        .flex_none()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(6.))
+                        .child(div().text_color(theme::text_faint()).child("Length"))
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(12.))
+                                .text_color(if r.valid() { theme::text() } else { theme::accent() })
+                                .child(format_precise(r.len().max(0.0), duration)),
+                        ),
+                )
+            })
+            .child(div().flex_1().min_w(px(8.)))
+            .child(status)
+            .child(
+                icon_button("clip-close", "close", false)
+                    .when(self.busy(), |d| d.opacity(0.4).cursor_default())
+                    .tooltip(tip("Close", Some("C")))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_clip(cx))),
+            )
     }
 
     fn render_volume_slider(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1451,7 +2119,7 @@ impl Player {
                                 cx.notify();
                             }))),
                     )
-                    .children(SHORTCUTS.iter().map(|(group, rows)| {
+                    .children(SHORTCUTS.iter().filter(|(group, _)| clip::SUPPORTED || *group != "Clip").map(|(group, rows)| {
                         div()
                             .px(px(16.))
                             .py(px(12.))
@@ -1549,6 +2217,25 @@ fn ghost_button(id: &'static str, label: &'static str) -> Stateful<Div> {
         .id(id)
         .h(px(32.))
         .px(px(12.))
+        .flex()
+        .items_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(theme::border_strong())
+        .text_color(theme::text())
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::hover()))
+        .active(|s| s.bg(theme::active()))
+        .child(label)
+}
+
+/// Outlined button sized for the control bar (26 px).
+fn small_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(26.))
+        .px(px(10.))
         .flex()
         .items_center()
         .rounded(px(3.))
@@ -1673,6 +2360,12 @@ fn format_rate(rate: f64) -> String {
     format!("{text}×")
 }
 
+/// Like [`format_time`] with hundredths, for clip marks: `m:ss.cc`.
+fn format_precise(seconds: f64, reference: f64) -> String {
+    let hundredths = if seconds.is_finite() { (seconds.max(0.0) * 100.0).round() as u64 } else { 0 };
+    format!("{}.{:02}", format_time((hundredths / 100) as f64, reference), hundredths % 100)
+}
+
 /// `m:ss`, or `h:mm:ss` when the reference duration is an hour or longer.
 fn format_time(seconds: f64, reference: f64) -> String {
     let total = if seconds.is_finite() { seconds.max(0.0) as u64 } else { 0 };
@@ -1681,5 +2374,32 @@ fn format_time(seconds: f64, reference: f64) -> String {
         format!("{h}:{m:02}:{s:02}")
     } else {
         format!("{}:{s:02}", total / 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui exports its own `test` attribute, which would shadow the std one.
+    use super::{ClipRange, format_precise};
+
+    #[test]
+    fn precise_times() {
+        assert_eq!(format_precise(3.5, 20.0), "0:03.50");
+        assert_eq!(format_precise(62.999, 120.0), "1:03.00");
+        assert_eq!(format_precise(3725.25, 4000.0), "1:02:05.25");
+        assert_eq!(format_precise(-1.0, 10.0), "0:00.00");
+    }
+
+    #[test]
+    fn marks_never_cross() {
+        let mut range = ClipRange { start: 5.0, end: 10.0 };
+        range.set(false, 12.0, 20.0);
+        assert_eq!(range, ClipRange { start: 12.0, end: 20.0 }, "a start past the end moves the end to the finish");
+        range.set(true, 4.0, 20.0);
+        assert_eq!(range, ClipRange { start: 0.0, end: 4.0 }, "an end before the start moves the start to zero");
+        range.set(true, 30.0, 20.0);
+        assert_eq!(range.end, 20.0, "marks stay inside the file");
+        assert!(range.valid());
+        assert!(!ClipRange { start: 1.0, end: 1.05 }.valid());
     }
 }

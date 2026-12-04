@@ -67,6 +67,10 @@ pub enum Command {
     SetRotation(u16),
     /// Size in device pixels of the area the video is shown in.
     SetViewport(u32, u32),
+    /// Lets go of the open file so it can be replaced on disk, and waits in the
+    /// loading state for the next `Open`. Only the Windows backend acts on it
+    /// (trimming, its only user, is Windows-only for now).
+    Release,
 }
 
 #[allow(dead_code)] // `Event` is only sent by the Windows backend.

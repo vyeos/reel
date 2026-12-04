@@ -18,6 +18,7 @@ A minimal, fast video player for the desktop, written in Rust with
 | Speed | 0.25× to 3× |
 | View | Full screen with auto-hiding controls, rotate in 90° steps |
 | Audio | Volume, mute, mouse-wheel volume |
+| Clips | Mark a start and end (`I` / `O`, or drag the marks on the seek bar), then save that part as a new MP4 or trim the file down to it. Cuts are frame-exact. Windows only for now |
 | Shortcuts | Press `?` in the app for the full list |
 
 On macOS, Ctrl is ⌘.

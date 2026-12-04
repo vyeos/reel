@@ -3,7 +3,9 @@
 //! cargo run --release --example make_test_video -- out.mp4
 //!
 //! The picture has an orange marker in the top-left corner (to check rotation), a
-//! sweeping bar (to check smoothness) and a progress strip along the bottom.
+//! sweeping bar (to check smoothness) and a progress strip along the bottom. The
+//! sound is a quiet 440 Hz tone with a loud 10 ms click on every whole second
+//! (to check that cuts keep sound and picture in step).
 
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -13,6 +15,8 @@ const W: u32 = 1280;
 const H: u32 = 720;
 const FPS: u32 = 30;
 const SECONDS: u32 = 20;
+const RATE: u32 = 48_000;
+const CHANNELS: u32 = 2;
 
 fn main() -> windows::core::Result<()> {
     let out = std::env::args().nth(1).unwrap_or_else(|| "test.mp4".into());
@@ -42,6 +46,24 @@ fn main() -> windows::core::Result<()> {
         input.SetUINT64(&MF_MT_FRAME_RATE, ((FPS as u64) << 32) | 1)?;
         input.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
         writer.SetInputMediaType(stream, &input, None)?;
+
+        let aac = MFCreateMediaType()?;
+        aac.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        aac.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC)?;
+        aac.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        aac.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
+        aac.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS)?;
+        aac.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+        let audio = writer.AddStream(&aac)?;
+        let pcm = MFCreateMediaType()?;
+        pcm.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        pcm.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+        pcm.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        pcm.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
+        pcm.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS)?;
+        pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, CHANNELS * 2)?;
+        pcm.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE * CHANNELS * 2)?;
+        writer.SetInputMediaType(audio, &pcm, None)?;
         writer.BeginWriting()?;
 
         let frames = FPS * SECONDS;
@@ -61,6 +83,28 @@ fn main() -> windows::core::Result<()> {
             sample.SetSampleTime(i as i64 * duration)?;
             sample.SetSampleDuration(duration)?;
             writer.WriteSample(stream, &sample)?;
+
+            // One video frame's worth of sound.
+            let per_frame = RATE / FPS;
+            let bytes = per_frame * CHANNELS * 2;
+            let buffer = MFCreateMemoryBuffer(bytes)?;
+            let mut ptr = std::ptr::null_mut();
+            buffer.Lock(&mut ptr, None, None)?;
+            let out = std::slice::from_raw_parts_mut(ptr as *mut i16, (per_frame * CHANNELS) as usize);
+            for (n, frame) in out.chunks_exact_mut(CHANNELS as usize).enumerate() {
+                let s = i * per_frame + n as u32;
+                let t = s as f32 / RATE as f32;
+                let click = s % RATE < RATE / 100;
+                let v = if click { 0.8 * (t * 2000.0 * std::f32::consts::TAU).sin().signum() } else { 0.05 * (t * 440.0 * std::f32::consts::TAU).sin() };
+                frame.fill((v * i16::MAX as f32) as i16);
+            }
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(bytes)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(i as i64 * duration)?;
+            sample.SetSampleDuration(duration)?;
+            writer.WriteSample(audio, &sample)?;
         }
         writer.Finalize()?;
         MFShutdown()?;
