@@ -1,13 +1,18 @@
-# nfpm config for Ember's Linux packages (ember-linux-x64.deb and .rpm).
-# The release workflow runs it from the repository root after building Ember:
+# nfpm config for Reel's Linux packages (reel-linux-x64.deb and .rpm).
+# The release workflow runs it from the repository root after building Reel:
 #
-#   VERSION=0.1.0 nfpm package -f installer/linux/nfpm.yaml -p deb -t ember-linux-x64.deb
+#   VERSION=0.1.0 nfpm package -f installer/linux/nfpm.yaml -p deb -t reel-linux-x64.deb
 #
 # Installs to /usr: the app menu entry and icon, "Open With" for video and
-# audio, and `ember` on PATH. Remove with the package manager
-# (sudo apt remove ember).
+# audio, and `reel` on PATH. Remove with the package manager
+# (sudo apt remove reel).
 
-name: ember
+name: reel
+# Renamed from ember: installing reel removes the old package.
+replaces:
+  - ember
+conflicts:
+  - ember
 arch: amd64
 platform: linux
 version: ${VERSION}
@@ -18,27 +23,27 @@ priority: optional
 maintainer: vyeos
 description: |
   A minimal, fast video player.
-  Ember plays video through GStreamer and draws its interface with GPUI:
+  Reel plays video through GStreamer and draws its interface with GPUI:
   a seek bar that shows the time under the pointer, speed control, rotation,
   full screen and keyboard shortcuts for everything.
-homepage: https://github.com/vyeos/ember
+homepage: https://github.com/vyeos/reel
 license: MIT
 
 contents:
-  - src: target/release/ember
-    dst: /usr/bin/ember
+  - src: target/release/reel
+    dst: /usr/bin/reel
     file_info:
       mode: 0755
-  - src: assets/linux/ember.desktop
-    dst: /usr/share/applications/ember.desktop
+  - src: assets/linux/reel.desktop
+    dst: /usr/share/applications/reel.desktop
     file_info:
       mode: 0644
   - src: assets/brand/logo.svg
-    dst: /usr/share/icons/hicolor/scalable/apps/ember.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/reel.svg
     file_info:
       mode: 0644
   - src: assets/brand/icon-512.png
-    dst: /usr/share/icons/hicolor/512x512/apps/ember.png
+    dst: /usr/share/icons/hicolor/512x512/apps/reel.png
     file_info:
       mode: 0644
 

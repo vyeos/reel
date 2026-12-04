@@ -1,4 +1,4 @@
-# Builds Ember's installers for Windows, Linux and macOS and publishes them as
+# Builds Reel's installers for Windows, Linux and macOS and publishes them as
 # a GitHub release. Runs when a version tag is pushed (git tag v0.1.0 && git
 # push origin v0.1.0), or by hand from the Actions tab, which builds and tests
 # everything and keeps the files as workflow artifacts without publishing.
@@ -6,11 +6,11 @@
 # Release files (scripts/install.ps1, scripts/install.sh and the README link to
 # these names, so keep them in step):
 #
-#   ember-windows-x64-setup.exe  installer: Start menu, Open with, PATH, uninstall
-#   ember-windows-x64.zip        portable: unzip and run ember.exe
-#   ember-linux-x64.deb / .rpm   packages for Debian/Ubuntu and Fedora/openSUSE
-#   ember-linux-x64.tar.gz       any distribution, used by install.sh
-#   ember-macos.dmg              Ember.app, universal (Apple Silicon and Intel)
+#   reel-windows-x64-setup.exe  installer: Start menu, Open with, PATH, uninstall
+#   reel-windows-x64.zip        portable: unzip and run reel.exe
+#   reel-linux-x64.deb / .rpm   packages for Debian/Ubuntu and Fedora/openSUSE
+#   reel-linux-x64.tar.gz       any distribution, used by install.sh
+#   reel-macos.dmg              Reel.app, universal (Apple Silicon and Intel)
 #
 # Every job installs what it built on the runner, checks it, and uninstalls it.
 
@@ -42,9 +42,9 @@ jobs:
       - name: Portable zip
         shell: pwsh
         run: |
-          New-Item -ItemType Directory dist\ember | Out-Null
-          Copy-Item target\release\ember.exe dist\ember\
-          Compress-Archive -Path dist\ember\* -DestinationPath dist\ember-windows-x64.zip
+          New-Item -ItemType Directory dist\reel | Out-Null
+          Copy-Item target\release\reel.exe dist\reel\
+          Compress-Archive -Path dist\reel\* -DestinationPath dist\reel-windows-x64.zip
 
       - name: Installer
         shell: pwsh
@@ -55,37 +55,37 @@ jobs:
           Start-Process ".\$inno" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ALLUSERS" -Wait
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
-          $icon = (Get-ChildItem target\release\build -Recurse -Filter ember.ico | Select-Object -First 1).FullName
-          & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD\dist\ember" "/DIconFile=$icon" "/DOutputDir=$PWD\dist" installer\windows\ember.iss
+          $icon = (Get-ChildItem target\release\build -Recurse -Filter reel.ico | Select-Object -First 1).FullName
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD\dist\reel" "/DIconFile=$icon" "/DOutputDir=$PWD\dist" installer\windows\reel.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 
       - name: Test install and uninstall
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          ./scripts/install.ps1 -Installer dist\ember-windows-x64-setup.exe
-          $dir = "$env:LOCALAPPDATA\Programs\Ember"
-          foreach ($f in "$dir\ember.exe", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Ember.lnk") {
+          ./scripts/install.ps1 -Installer dist\reel-windows-x64-setup.exe
+          $dir = "$env:LOCALAPPDATA\Programs\Reel"
+          foreach ($f in "$dir\reel.exe", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Reel.lnk") {
             if (-not (Test-Path $f)) { throw "missing after install: $f" }
           }
-          if (-not (Test-Path "HKCU:\Software\Classes\Ember.Media\shell\open\command")) { throw "no Open with entry" }
+          if (-not (Test-Path "HKCU:\Software\Classes\Reel.Media\shell\open\command")) { throw "no Open with entry" }
           if (([Environment]::GetEnvironmentVariable("Path", "User") -split ";") -notcontains $dir) { throw "not on PATH" }
           # The runner may have no GPU to open a window with, so this only warns.
-          $p = Start-Process "$dir\ember.exe" -PassThru
+          $p = Start-Process "$dir\reel.exe" -PassThru
           Start-Sleep 5
-          if ($p.HasExited) { Write-Host "::warning::ember.exe exited straight away with code $($p.ExitCode)" }
+          if ($p.HasExited) { Write-Host "::warning::reel.exe exited straight away with code $($p.ExitCode)" }
           else { $p | Stop-Process }
           ./scripts/install.ps1 -Uninstall
-          if (Test-Path "$dir\ember.exe") { throw "ember.exe still there after uninstall" }
-          if (Test-Path "HKCU:\Software\Classes\Ember.Media") { throw "Open with entry still there after uninstall" }
+          if (Test-Path "$dir\reel.exe") { throw "reel.exe still there after uninstall" }
+          if (Test-Path "HKCU:\Software\Classes\Reel.Media") { throw "Open with entry still there after uninstall" }
           if (([Environment]::GetEnvironmentVariable("Path", "User") -split ";") -contains $dir) { throw "still on PATH after uninstall" }
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: |
-            dist/ember-windows-x64-setup.exe
-            dist/ember-windows-x64.zip
+            dist/reel-windows-x64-setup.exe
+            dist/reel-windows-x64.zip
 
   linux:
     runs-on: ubuntu-22.04 # older glibc, so the binary runs on more distributions
@@ -113,43 +113,43 @@ jobs:
       - name: Packages
         run: |
           export VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
-          mkdir -p dist/ember
-          nfpm package -f installer/linux/nfpm.yaml -p deb -t dist/ember-linux-x64.deb
-          nfpm package -f installer/linux/nfpm.yaml -p rpm -t dist/ember-linux-x64.rpm
-          install -m755 target/release/ember dist/ember/ember
-          install -m644 assets/linux/ember.desktop dist/ember/ember.desktop
-          install -m644 assets/brand/logo.svg dist/ember/ember.svg
-          tar -czf dist/ember-linux-x64.tar.gz -C dist ember
-          rpm -qpl dist/ember-linux-x64.rpm
+          mkdir -p dist/reel
+          nfpm package -f installer/linux/nfpm.yaml -p deb -t dist/reel-linux-x64.deb
+          nfpm package -f installer/linux/nfpm.yaml -p rpm -t dist/reel-linux-x64.rpm
+          install -m755 target/release/reel dist/reel/reel
+          install -m644 assets/linux/reel.desktop dist/reel/reel.desktop
+          install -m644 assets/brand/logo.svg dist/reel/reel.svg
+          tar -czf dist/reel-linux-x64.tar.gz -C dist reel
+          rpm -qpl dist/reel-linux-x64.rpm
 
       - name: Test the .deb
         run: |
-          sudo apt-get install -y ./dist/ember-linux-x64.deb
-          test -x /usr/bin/ember
-          test -f /usr/share/applications/ember.desktop
-          if ldd /usr/bin/ember | grep "not found"; then exit 1; fi
-          # The elements Ember builds its pipeline from must come with the dependencies.
+          sudo apt-get install -y ./dist/reel-linux-x64.deb
+          test -x /usr/bin/reel
+          test -f /usr/share/applications/reel.desktop
+          if ldd /usr/bin/reel | grep "not found"; then exit 1; fi
+          # The elements Reel builds its pipeline from must come with the dependencies.
           sudo apt-get install -y --no-install-recommends gstreamer1.0-tools
           gst-inspect-1.0 playbin >/dev/null
           gst-inspect-1.0 appsink >/dev/null
-          sudo apt-get remove -y ember
-          test ! -e /usr/bin/ember
+          sudo apt-get remove -y reel
+          test ! -e /usr/bin/reel
 
       - name: Test install.sh
         run: |
-          sh scripts/install.sh --archive dist/ember-linux-x64.tar.gz
-          test -x ~/.local/bin/ember
-          test -f ~/.local/share/applications/ember.desktop
+          sh scripts/install.sh --archive dist/reel-linux-x64.tar.gz
+          test -x ~/.local/bin/reel
+          test -f ~/.local/share/applications/reel.desktop
           sh scripts/install.sh --uninstall
-          test ! -e ~/.local/bin/ember
+          test ! -e ~/.local/bin/reel
 
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: |
-            dist/ember-linux-x64.deb
-            dist/ember-linux-x64.rpm
-            dist/ember-linux-x64.tar.gz
+            dist/reel-linux-x64.deb
+            dist/reel-linux-x64.rpm
+            dist/reel-linux-x64.tar.gz
 
   macos:
     runs-on: macos-latest
@@ -165,30 +165,30 @@ jobs:
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
           mkdir -p target/release
-          lipo -create -output target/release/ember \
-            target/aarch64-apple-darwin/release/ember target/x86_64-apple-darwin/release/ember
+          lipo -create -output target/release/reel \
+            target/aarch64-apple-darwin/release/reel target/x86_64-apple-darwin/release/reel
 
       - name: Disk image
         run: |
           mkdir -p dist/dmg
-          sh scripts/macos-bundle.sh target/release/ember dist/dmg/Ember.app
-          lipo -info dist/dmg/Ember.app/Contents/MacOS/ember
-          codesign --verify --deep --strict dist/dmg/Ember.app
+          sh scripts/macos-bundle.sh target/release/reel dist/dmg/Reel.app
+          lipo -info dist/dmg/Reel.app/Contents/MacOS/reel
+          codesign --verify --deep --strict dist/dmg/Reel.app
           ln -s /Applications dist/dmg/Applications
-          hdiutil create -volname Ember -srcfolder dist/dmg -ov -format UDZO dist/ember-macos.dmg
+          hdiutil create -volname Reel -srcfolder dist/dmg -ov -format UDZO dist/reel-macos.dmg
 
       - name: Test install.sh
         run: |
-          sh scripts/install.sh --archive dist/ember-macos.dmg
-          test -x ~/Applications/Ember.app/Contents/MacOS/ember
-          test -L ~/.local/bin/ember
+          sh scripts/install.sh --archive dist/reel-macos.dmg
+          test -x ~/Applications/Reel.app/Contents/MacOS/reel
+          test -L ~/.local/bin/reel
           sh scripts/install.sh --uninstall
-          test ! -e ~/Applications/Ember.app
+          test ! -e ~/Applications/Reel.app
 
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: dist/ember-macos.dmg
+          path: dist/reel-macos.dmg
 
   release:
     needs: [windows, linux, macos]
@@ -204,4 +204,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --title "Ember ${GITHUB_REF_NAME#v}" --generate-notes
+            --title "Reel ${GITHUB_REF_NAME#v}" --generate-notes

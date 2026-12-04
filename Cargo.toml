@@ -1,10 +1,10 @@
 [package]
-name = "ember"
-version = "0.1.0"
+name = "reel"
+version = "0.2.0"
 edition = "2024"
-description = "Ember: a minimal, fast video player"
+description = "Reel: a minimal, fast video player"
 license = "MIT"
-repository = "https://github.com/vyeos/ember"
+repository = "https://github.com/vyeos/reel"
 
 [dependencies]
 anyhow = "1"

@@ -917,7 +917,7 @@ impl Render for Player {
             }
         }
 
-        let title = if self.title.is_empty() { SharedString::from("Ember") } else { self.title.clone() };
+        let title = if self.title.is_empty() { SharedString::from("Reel") } else { self.title.clone() };
         if title != self.window_title {
             window.set_window_title(&title);
             self.window_title = title;
@@ -2144,7 +2144,7 @@ impl Player {
 
 fn brand_mark() -> impl IntoElement {
     // The flame mark's view box is 190x150.
-    svg().flex_none().path("icons/ember.svg").w(px(19.)).h(px(15.)).text_color(theme::accent())
+    svg().flex_none().path("icons/reel.svg").w(px(19.)).h(px(15.)).text_color(theme::accent())
 }
 
 /// Small label in tracked capitals. GPUI has no letter spacing, so each letter is its own box.

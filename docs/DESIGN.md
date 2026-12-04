@@ -1,6 +1,6 @@
 # Design
 
-How Ember looks and why. It's written as a portable guide: follow it to give
+How Reel looks and why. It's written as a portable guide: follow it to give
 another desktop app the same feel, and change only the parts marked as
 per-app.
 
@@ -47,7 +47,7 @@ per-app.
 
 ## Icons
 
-Drawn for Ember in a hairline style. Don't reach for Lucide, Heroicons,
+Drawn for Reel in a hairline style. Don't reach for Lucide, Heroicons,
 Material or similar: the house look relies on these rules.
 
 - 24 × 24 view box, shown at 16 px (18 px for transport controls).

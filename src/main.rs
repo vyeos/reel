@@ -1,4 +1,4 @@
-//! Ember: a minimal, fast video player.
+//! Reel: a minimal, fast video player.
 //!
 //! - [`engine`]: playback, one native backend per OS (Media Foundation,
 //!   AVFoundation, GStreamer) behind one API
@@ -33,7 +33,7 @@ fn main() {
 
     let app = Application::new().with_assets(Assets);
 
-    // On macOS, "Open with Ember" and double-clicking a video arrive as an
+    // On macOS, "Open with Reel" and double-clicking a video arrive as an
     // event, not as an argument. Queue them until the window is there.
     let (open_tx, open_rx) = flume::unbounded::<Vec<String>>();
     app.on_open_urls(move |urls| {
@@ -44,7 +44,7 @@ fn main() {
         if let Err(err) =
             cx.text_system().add_fonts(assets::FONTS.iter().map(|bytes| std::borrow::Cow::Borrowed(*bytes)).collect())
         {
-            eprintln!("ember: could not load the bundled fonts: {err}");
+            eprintln!("reel: could not load the bundled fonts: {err}");
         }
         player::bind_keys(cx);
         platform::init(cx);
@@ -60,7 +60,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("Ember".into()),
+                title: Some("Reel".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(13.), px(13.))),
             }),

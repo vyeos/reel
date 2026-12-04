@@ -24,7 +24,7 @@ const W: usize = 1280;
 
 fn main() {
     let source = std::path::absolute(std::env::args().nth(1).expect("usage: clip_probe <test.mp4> [start end]")).unwrap();
-    let dir = std::env::temp_dir().join(format!("ember-clip-probe-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("reel-clip-probe-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
 
     unsafe {

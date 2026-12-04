@@ -34,7 +34,7 @@ fn describe(err: &windows::core::Error) -> String {
         MF_E_INVALIDMEDIATYPE | MF_E_TOPO_CODEC_NOT_FOUND => {
             "This PC has no encoder for this video's size or format.".into()
         }
-        E_ACCESSDENIED => "Ember isn't allowed to write to that folder.".into(),
+        E_ACCESSDENIED => "Reel isn't allowed to write to that folder.".into(),
         code => {
             let message = err.message();
             let message = message.trim().trim_end_matches('.');

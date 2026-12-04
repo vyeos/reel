@@ -2,25 +2,25 @@
 //! the app id, the macOS menu bar and Dock icon, and "Open with" events.
 //!
 //! Windows takes its icon from the executable (see `build.rs`). Linux desktops
-//! match the window's app id, `ember`, to the installed `ember.desktop` file.
+//! match the window's app id, `reel`, to the installed `reel.desktop` file.
 
 use gpui::{App, KeyBinding, Menu, MenuItem, SystemMenuType};
 
 use crate::player::Quit;
 
 /// The window's app id on Linux. It must match the name of the `.desktop` file.
-pub const APP_ID: &str = "ember";
+pub const APP_ID: &str = "reel";
 
 /// Sets up the macOS menu bar and Dock icon; nothing to do elsewhere.
 pub fn init(cx: &mut App) {
     if cfg!(target_os = "macos") {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus(vec![Menu {
-            name: "Ember".into(),
+            name: "Reel".into(),
             items: vec![
                 MenuItem::os_submenu("Services", SystemMenuType::Services),
                 MenuItem::separator(),
-                MenuItem::action("Quit Ember", Quit),
+                MenuItem::action("Quit Reel", Quit),
             ],
         }]);
     }

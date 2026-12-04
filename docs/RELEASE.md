@@ -1,8 +1,8 @@
 # Releasing
 
-How Ember is built, packaged and published, written so another desktop app
-can copy the same setup. In the examples, replace `ember`/`Ember` with the
-app's name and `vyeos/ember` with its repository.
+How Reel is built, packaged and published, written so another desktop app
+can copy the same setup. In the examples, replace `reel`/`Reel` with the
+app's name and `vyeos/reel` with its repository.
 
 ## The idea
 

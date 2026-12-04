@@ -176,14 +176,14 @@ pub fn trimmed_path(source: &Path, has_video: bool) -> PathBuf {
 /// Scratch file a trim is written to before it replaces the original.
 pub fn trim_scratch_path(source: &Path, has_video: bool) -> PathBuf {
     let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".into());
-    source.with_file_name(format!(".{stem}.ember-trim.{}", extension(has_video)))
+    source.with_file_name(format!(".{stem}.reel-trim.{}", extension(has_video)))
 }
 
 /// Where an export writes before it is complete: a hidden-style name next to `dest`.
 fn part_path(dest: &Path) -> PathBuf {
     let name = dest.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".into());
     let ext = dest.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
-    dest.with_file_name(format!(".{name}.ember-part.{ext}"))
+    dest.with_file_name(format!(".{name}.reel-part.{ext}"))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -216,7 +216,7 @@ mod tests {
 
     #[test]
     fn suggested_name_skips_taken_names() {
-        let dir = std::env::temp_dir().join(format!("ember-clip-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("reel-clip-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let source = dir.join("holiday.mkv");
         assert_eq!(suggested_path(&source, true), dir.join("holiday (clip).mp4"));
@@ -232,7 +232,7 @@ mod tests {
         let short = Request { source: "a.mp4".into(), dest: "b.mp4".into(), start: 1.0, end: 1.05 };
         assert!(matches!(run(&short, &progress, &cancel), Outcome::Failed(_)));
 
-        let file = std::env::temp_dir().join(format!("ember-clip-self-{}.mp4", std::process::id()));
+        let file = std::env::temp_dir().join(format!("reel-clip-self-{}.mp4", std::process::id()));
         std::fs::write(&file, b"keep me").unwrap();
         let onto_self = Request { source: file.clone(), dest: file.clone(), start: 0.0, end: 1.0 };
         assert!(matches!(run(&onto_self, &progress, &cancel), Outcome::Failed(_)));
