@@ -1,0 +1,140 @@
+# Design
+
+How Ember looks and why. It's written as a portable guide: follow it to give
+another desktop app the same feel, and change only the parts marked as
+per-app.
+
+## Principles
+
+1. **The content is the interface.** The window is mostly the user's video,
+   document or canvas. Chrome sits in two thin bars, top and bottom, and
+   disappears in full screen.
+2. **Small and quiet.** 16 px icons in 30 px hit areas, 14 px text. Nothing
+   competes with the content for attention. One accent color, used sparingly.
+3. **Made, not generated.** No stock icon set, no system font, no default
+   radius. The fonts are bundled and the icons are drawn for the app, so it
+   doesn't look like every other new app.
+4. **Hardware, not web.** Think camera menus and broadcast gear: narrow type,
+   thin lines, square corners, numbers in a mono with a fixed width. No
+   gradients, glows, glass or bouncy motion.
+5. **Everything has a key.** Every action has a shortcut. Tooltips name the
+   shortcut, and `?` opens the full list.
+6. **One self-contained binary.** Icons and fonts are compiled in. The app
+   looks the same on every machine and needs no installed fonts.
+
+## Type
+
+| Role | Face | Size | Notes |
+| --- | --- | --- | --- |
+| Interface text | Barlow Semi Condensed | 14 px | Regular. Medium on buttons, SemiBold for headings. |
+| Numbers, file details, keys | Azeret Mono | 11.5–12 px | Timecodes, resolution, keyboard keys, file formats. |
+| Small labels | Barlow Semi Condensed | 12 px SemiBold, capitals, tracked | "NO MEDIA", group headings. |
+| Headline | Barlow Semi Condensed | 26–28 px SemiBold | At most one per screen. |
+
+- Both fonts are under the SIL Open Font License, bundled in `assets/fonts`
+  and registered at startup with `cx.text_system().add_fonts(...)`.
+- Barlow is narrow, so it runs a size larger than a typical UI face (14 px,
+  not 13).
+- **Windows quirk:** DirectWrite lists the semi-condensed cut under the
+  family "Barlow" with a narrower stretch, and GPUI looks fonts up at normal
+  stretch. Ask for `"Barlow"` on Windows and `"Barlow Semi Condensed"`
+  elsewhere (see `src/theme.rs`).
+- GPUI has no letter spacing, so tracked capitals are built letter by letter
+  (`label()` in `src/player.rs`: 1.5 px between letters, 6 px between words).
+- Use sentence case everywhere except small labels. Write short, plain
+  copy: "Open a video to start watching", not "Get started with your media
+  journey".
+
+## Icons
+
+Drawn for Ember in a hairline style. Don't reach for Lucide, Heroicons,
+Material or similar: the house look relies on these rules.
+
+- 24 × 24 view box, shown at 16 px (18 px for transport controls).
+- `stroke-width="1.5"`, `stroke-linecap="square"`, `stroke-linejoin="miter"`,
+  `fill="none"`. Corners are sharp. Curves only where the object is round
+  (sound waves, a dial).
+- One `<path>` per icon where possible. Keep the shapes geometric: straight
+  lines on whole or half pixels.
+- Play is an outlined triangle. Pause is two plain lines. Skip is two
+  outlined triangles.
+- Large decorative icons (the 240 px film strip on the empty screen) get a
+  thinner stroke (0.5) so the lines stay hairlines at that size.
+- Colors come from the element (`text_color`), never from the SVG.
+- The window caption buttons (minimize, maximize, close) are thinner still
+  (1 px) and follow the platform's look.
+
+## Color
+
+Cool charcoal surfaces with one warm accent. Per app, change only the accent
+(and the brand mark); keep the neutrals.
+
+| Token | Hex | Use |
+| --- | --- | --- |
+| stage | `#111317` | Behind the content |
+| chrome | `#1d2026` | Title bar and control bar |
+| elevated | `#262a32` | Menus, panels, tooltips |
+| border | `#30353e` | Bar edges, dividers |
+| border strong | `#3d434e` | Popover and button outlines |
+| hover | `#2a2e36` | Hover fill |
+| active | `#343a44` | Pressed or open fill |
+| text | `#dce0e5` | Main text |
+| text muted | `#a2a8b5` | Secondary text, idle icons |
+| text faint | `#6b7280` | Details, separators, hints |
+| track | `#3a3f4a` | Slider and seek tracks |
+| **accent** | `#e8853d` | Progress, selected items, primary button, labels. **Per app.** |
+| accent hover | `#f09a5a` | |
+| accent subtle | accent at 14% | Selected row fill |
+| on accent | `#1a1410` | Text on the accent |
+| danger | `#c42b1c` | Close button hover only |
+
+The accent marks state ("this is on", "this is selected", "you are here").
+Don't use it for decoration.
+
+## Shape and spacing
+
+- **The main window keeps the system's corner radius.** Don't draw your own
+  outer frame.
+- Everything inside is nearly square:
+
+  | Element | Radius |
+  | --- | --- |
+  | Panels and menus | 4 px |
+  | Buttons, tooltips, on-screen messages | 3 px |
+  | Menu rows, keyboard keys, small tooltips | 2 px |
+  | Slider tracks and knobs | fully round |
+
+- Title bar 34 px (38 px on macOS for the traffic lights). Icon buttons are
+  30 × 30 with a 16 px icon. Primary and secondary buttons are 32 px tall
+  with 12 px padding.
+- Spacing steps: 2, 4, 6, 8, 10, 12, 16 px. Empty-state content sits at 9% from
+  the left edge, not centered.
+- One shadow, for things that float (menus): 24 px blur, 8 px down, dark and
+  soft. Nothing else has a shadow.
+
+## Layout
+
+- **Top bar:** brand mark, document name, details in the mono (resolution,
+  length), then app actions (open, shortcuts), then caption buttons.
+- **Bottom bar:** full-width progress line on top. Under it, primary
+  controls on the left and view controls on the right.
+- **Empty state:** small accent label, one headline, one sentence, a primary
+  button with its shortcut inside, a secondary button, and a large faint
+  icon to the right.
+- **Panels** (shortcuts) slide over the content from the right edge, with a
+  scrim behind. Menus open above the control that opened them.
+- In full screen, both bars hide after a moment of no mouse movement, and
+  the cursor hides with them.
+
+## Motion
+
+- Short and functional: 140 ms ease-out for on-screen messages, 560 ms for
+  the play/pause flash in the middle of the picture.
+- Hover changes are instant (color only). No scaling, sliding or bouncing.
+- One indeterminate loading line along the top edge while a file opens.
+
+## States to design for every app
+
+Empty, loading, error, and the main working state. Each uses the same
+pattern: accent label in capitals, a headline, one line of explanation and
+one action.

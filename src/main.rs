@@ -5,7 +5,7 @@
 //! - [`player`]: the GPUI view (title bar, stage, controls, menus, shortcuts)
 //! - [`theme`]: colors and fonts
 //! - [`platform`]: app id, macOS menu bar and Dock icon, "Open with" paths
-//! - [`assets`]: embedded icons
+//! - [`assets`]: embedded icons and fonts
 
 // Release builds on Windows are GUI apps: no console window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -39,6 +39,11 @@ fn main() {
     });
 
     app.run(move |cx: &mut App| {
+        if let Err(err) =
+            cx.text_system().add_fonts(assets::FONTS.iter().map(|bytes| std::borrow::Cow::Borrowed(*bytes)).collect())
+        {
+            eprintln!("ember: could not load the bundled fonts: {err}");
+        }
         player::bind_keys(cx);
         platform::init(cx);
         cx.on_action(|_: &player::Quit, cx| cx.quit());

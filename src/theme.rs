@@ -2,19 +2,17 @@
 
 use gpui::{Hsla, Rgba, rgb, rgba};
 
-// Each system's own UI and monospace faces.
+// Bundled faces (see assets::FONTS): a semi-condensed grotesk for words, a mono for timecodes.
+// DirectWrite files the semi-condensed cut under the family "Barlow" with a narrower
+// stretch, and GPUI looks fonts up at normal stretch, so Windows asks for "Barlow".
 #[cfg(windows)]
-pub const UI_FONT: &str = "Segoe UI";
-#[cfg(windows)]
-pub const MONO_FONT: &str = "Cascadia Mono";
-#[cfg(target_os = "macos")]
-pub const UI_FONT: &str = ".SystemUIFont";
-#[cfg(target_os = "macos")]
-pub const MONO_FONT: &str = "Menlo";
-#[cfg(target_os = "linux")]
-pub const UI_FONT: &str = "Noto Sans";
-#[cfg(target_os = "linux")]
-pub const MONO_FONT: &str = "DejaVu Sans Mono";
+pub const UI_FONT: &str = "Barlow";
+#[cfg(not(windows))]
+pub const UI_FONT: &str = "Barlow Semi Condensed";
+pub const MONO_FONT: &str = "Azeret Mono";
+
+/// Base text size. Barlow is narrow, so it runs a size up from a typical UI face.
+pub const UI_SIZE: f32 = 14.;
 
 pub fn hsla(c: Rgba) -> Hsla {
     c.into()

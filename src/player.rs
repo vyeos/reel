@@ -560,7 +560,7 @@ impl Render for Player {
             .flex_col()
             .bg(theme::stage())
             .font_family(UI_FONT)
-            .text_size(px(13.))
+            .text_size(px(theme::UI_SIZE))
             .text_color(theme::text())
             .when(hide_cursor, |d| d.cursor(CursorStyle::None))
             .on_action(cx.listener(|this, _: &Open, _, cx| this.prompt_open(cx)))
@@ -1098,7 +1098,7 @@ impl Player {
                             div()
                                 .px(px(6.))
                                 .py(px(2.))
-                                .rounded(px(4.))
+                                .rounded(px(2.))
                                 .bg(theme::elevated())
                                 .border_1()
                                 .border_color(theme::border_strong())
@@ -1184,7 +1184,7 @@ impl Player {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .rounded(px(6.))
+                    .rounded(px(3.))
                     .cursor_pointer()
                     .font_family(MONO_FONT)
                     .text_size(px(12.))
@@ -1219,7 +1219,7 @@ impl Player {
                         .bg(theme::elevated())
                         .border_1()
                         .border_color(theme::border_strong())
-                        .rounded(px(8.))
+                        .rounded(px(4.))
                         .shadow(vec![BoxShadow {
                             color: hsla(220. / 360., 0.3, 0.04, 0.55),
                             offset: point(px(0.), px(8.)),
@@ -1232,7 +1232,7 @@ impl Player {
                                 .px(px(8.))
                                 .pt(px(4.))
                                 .pb(px(6.))
-                                .text_size(px(11.))
+                                .text_size(px(12.))
                                 .text_color(theme::text_faint())
                                 .child("Playback speed"),
                         )
@@ -1245,7 +1245,7 @@ impl Player {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .rounded(px(5.))
+                                .rounded(px(2.))
                                 .cursor_pointer()
                                 .font_family(MONO_FONT)
                                 .text_size(px(12.))
@@ -1290,16 +1290,10 @@ impl Player {
                     .flex_col()
                     .gap(px(10.))
                     .max_w(px(460.))
+                    .child(label("No media").text_color(theme::accent()))
                     .child(
                         div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.))
-                            .text_color(theme::accent())
-                            .child("NO MEDIA"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(24.))
+                            .text_size(px(28.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme::text())
                             .child("Open a video to start watching"),
@@ -1365,7 +1359,7 @@ impl Player {
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .child(div().font_family(MONO_FONT).text_size(px(11.)).text_color(theme::text_faint()).child("OPENING"))
+                    .child(label("Opening").text_color(theme::text_faint()))
                     .child(div().text_color(theme::text_muted()).child(self.title.clone())),
             )
     }
@@ -1384,17 +1378,11 @@ impl Player {
                         .items_center()
                         .gap(px(8.))
                         .child(svg().path("icons/alert.svg").size(px(16.)).text_color(theme::accent()))
-                        .child(
-                            div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(11.))
-                                .text_color(theme::accent())
-                                .child("CAN'T PLAY THIS FILE"),
-                        ),
+                        .child(label("Can't play this file").text_color(theme::accent())),
                 )
                 .child(
                     div()
-                        .text_size(px(20.))
+                        .text_size(px(22.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .truncate()
                         .child(if self.title.is_empty() { SharedString::from("Playback error") } else { self.title.clone() }),
@@ -1416,8 +1404,8 @@ impl Player {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(div().font_family(MONO_FONT).text_size(px(11.)).text_color(theme::accent()).child("AUDIO"))
-                .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone())),
+                .child(label("Audio").text_color(theme::accent()))
+                .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone())),
         )
     }
 
@@ -1445,7 +1433,7 @@ impl Player {
                     .bg(theme::elevated())
                     .border_1()
                     .border_color(theme::border_strong())
-                    .rounded(px(10.))
+                    .rounded(px(4.))
                     .overflow_y_scroll()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(
@@ -1470,13 +1458,7 @@ impl Player {
                             .flex()
                             .flex_col()
                             .gap(px(8.))
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(11.))
-                                    .text_color(theme::text_faint())
-                                    .child(group.to_uppercase()),
-                            )
+                            .child(label(group).text_color(theme::text_faint()))
                             .children(rows.iter().map(|(keys, what)| {
                                 div()
                                     .flex()
@@ -1497,6 +1479,19 @@ fn brand_mark() -> impl IntoElement {
     svg().flex_none().path("icons/ember.svg").w(px(19.)).h(px(15.)).text_color(theme::accent())
 }
 
+/// Small label in tracked capitals. GPUI has no letter spacing, so each letter is its own box.
+fn label(text: &str) -> Div {
+    div()
+        .flex()
+        .gap(px(6.))
+        .font_family(UI_FONT)
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .children(text.to_uppercase().split(' ').map(|word| {
+            div().flex().gap(px(1.5)).children(word.chars().map(|c| div().child(c.to_string())))
+        }))
+}
+
 fn icon_button(id: &'static str, icon: &'static str, highlighted: bool) -> Stateful<Div> {
     let color = if highlighted { theme::accent() } else { theme::text_muted() };
     div()
@@ -1507,7 +1502,7 @@ fn icon_button(id: &'static str, icon: &'static str, highlighted: bool) -> State
         .items_center()
         .justify_center()
         .size(px(30.))
-        .rounded(px(6.))
+        .rounded(px(3.))
         .cursor_pointer()
         .hover(|s| s.bg(theme::hover()))
         .active(|s| s.bg(theme::active()))
@@ -1528,7 +1523,7 @@ fn primary_button(id: &'static str, icon: &'static str, label: &'static str, key
         .flex()
         .items_center()
         .gap(px(8.))
-        .rounded(px(6.))
+        .rounded(px(3.))
         .bg(theme::accent())
         .text_color(theme::on_accent())
         .font_weight(FontWeight::MEDIUM)
@@ -1556,7 +1551,7 @@ fn ghost_button(id: &'static str, label: &'static str) -> Stateful<Div> {
         .px(px(12.))
         .flex()
         .items_center()
-        .rounded(px(6.))
+        .rounded(px(3.))
         .border_1()
         .border_color(theme::border_strong())
         .text_color(theme::text())
@@ -1573,7 +1568,7 @@ fn kbd(keys: &str) -> impl IntoElement {
         .h(px(20.))
         .flex()
         .items_center()
-        .rounded(px(4.))
+        .rounded(px(2.))
         .bg(theme::chrome())
         .border_1()
         .border_color(theme::border_strong())
@@ -1590,7 +1585,7 @@ fn render_osd(text: SharedString, generation: usize) -> impl IntoElement {
         .left(px(16.))
         .px(px(10.))
         .py(px(6.))
-        .rounded(px(6.))
+        .rounded(px(3.))
         .bg(theme::scrim())
         .border_1()
         .border_color(theme::border())
@@ -1643,9 +1638,9 @@ impl Render for Tip {
             .bg(theme::elevated())
             .border_1()
             .border_color(theme::border_strong())
-            .rounded(px(6.))
+            .rounded(px(3.))
             .font_family(UI_FONT)
-            .text_size(px(12.))
+            .text_size(px(13.))
             .text_color(theme::text())
             .child(self.label.clone())
             .when_some(self.key.clone(), |d, key| d.child(kbd(&key)))

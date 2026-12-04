@@ -78,5 +78,10 @@ X11/Wayland ones; see [`release.yml`](.github/workflows/release.yml).
 Windows is the platform Ember is developed and tested on. The macOS and Linux
 backends build in CI but haven't had much real-world use yet; issues welcome.
 
-Icons are from [Lucide](https://lucide.dev) (ISC, see
-`assets/icons/LICENSE-LUCIDE`). Ember is MIT licensed.
+[DESIGN.md](docs/DESIGN.md) has the design rules and
+[RELEASE.md](docs/RELEASE.md) how releases are built.
+
+Ember is MIT licensed, and its icons are its own. It bundles
+[Barlow Semi Condensed](https://github.com/jpt/barlow) and
+[Azeret Mono](https://github.com/displaay/azeret), both under the SIL Open Font
+License (see `assets/fonts`).

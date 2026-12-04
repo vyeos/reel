@@ -1,4 +1,4 @@
-//! Icons compiled into the binary, so the player is a single self-contained exe.
+//! Icons and fonts compiled into the binary, so the player is a single self-contained exe.
 
 use std::borrow::Cow;
 
@@ -34,3 +34,12 @@ impl AssetSource for Assets {
             .collect())
     }
 }
+
+/// Fonts compiled into the binary (SIL Open Font License, see assets/fonts).
+pub const FONTS: &[&[u8]] = &[
+    include_bytes!("../assets/fonts/BarlowSemiCondensed-Regular.ttf"),
+    include_bytes!("../assets/fonts/BarlowSemiCondensed-Medium.ttf"),
+    include_bytes!("../assets/fonts/BarlowSemiCondensed-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/AzeretMono-Regular.ttf"),
+    include_bytes!("../assets/fonts/AzeretMono-Medium.ttf"),
+];
