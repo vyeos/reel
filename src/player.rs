@@ -44,6 +44,7 @@ actions!(
         SaveClip,
         TrimFile,
         Confirm,
+        SaveFrame,
     ]
 );
 
@@ -87,6 +88,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("F / F11", "Full screen"),
             ("R / Shift R", "Rotate"),
+            ("Shift S", "Save frame as image"),
             (OPEN_KEYS, "Open file"),
             ("?", "This panel"),
             (SETTINGS_KEYS, "Settings"),
@@ -134,6 +136,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-s", SaveClip, ctx),
         KeyBinding::new("secondary-t", TrimFile, ctx),
         KeyBinding::new("enter", Confirm, ctx),
+        KeyBinding::new("shift-s", SaveFrame, ctx),
         KeyBinding::new("secondary-q", Quit, None),
         KeyBinding::new("secondary-w", Quit, None),
     ]);
@@ -792,6 +795,55 @@ impl Player {
         cx.notify();
     }
 
+    // ----- frames ----------------------------------------------------------
+
+    fn frame_available(&self) -> bool {
+        self.ready() && self.snap.has_video && self.source.is_some()
+    }
+
+    /// Saves the frame on screen as a PNG. The frame is taken at the moment of
+    /// asking, at the video's own size where the engine can provide it, and
+    /// turned the way it is shown; then the save dialog asks where.
+    fn save_frame(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.source.clone().filter(|_| self.frame_available()) else { return };
+        let (reply, answer) = flume::bounded(1);
+        self.engine.send(Command::Capture(reply));
+        let shown = self.image.clone();
+        let suggested = frame_path(&source, &self.exact(self.position()));
+        let dir = suggested.parent().map(Path::to_path_buf).unwrap_or_default();
+        let name = suggested.file_name().map(|n| n.to_string_lossy().into_owned());
+
+        cx.spawn(async move |this, cx| {
+            // Full size from the engine, or else the (smaller) frame on screen.
+            let pixels = match answer.recv_async().await {
+                Ok(frame) => Some((frame.width, frame.height, frame.data)),
+                Err(_) => shown.and_then(|image| {
+                    let size = image.size(0);
+                    let bytes = image.as_bytes(0)?.to_vec();
+                    Some((size.width.0 as u32, size.height.0 as u32, bytes))
+                }),
+            };
+            let Some((width, height, bgra)) = pixels else {
+                this.update(cx, |player, cx| player.show_osd("No frame to save yet", cx)).ok();
+                return;
+            };
+            let Ok(prompt) = this.update(cx, |_, cx| cx.prompt_for_new_path(&dir, name.as_deref())) else { return };
+            let Ok(Ok(Some(path))) = prompt.await else { return };
+            let path = with_png_extension(path);
+            let written = path.clone();
+            let result = cx.background_executor().spawn(async move { write_png(&written, width, height, bgra) }).await;
+            this.update(cx, |player, cx| match result {
+                Ok(()) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    player.show_osd(format!("Saved {name}"), cx);
+                }
+                Err(message) => player.show_osd(message, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     // ----- transient feedback ----------------------------------------------
 
     fn show_osd(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -1012,6 +1064,7 @@ impl Render for Player {
             .on_action(cx.listener(|this, _: &SaveClip, _, cx| this.save_clip(cx)))
             .on_action(cx.listener(|this, _: &TrimFile, _, cx| this.trim_file(cx)))
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm_trim(cx)))
+            .on_action(cx.listener(|this, _: &SaveFrame, _, cx| this.save_frame(cx)))
             .on_action(cx.listener(|this, _: &FrameStep, _, cx| {
                 if this.ready() {
                     this.engine.send(Command::FrameStep);
@@ -1515,6 +1568,12 @@ impl Player {
                             .child(div().text_color(theme::text_faint()).child(self.exact(duration))),
                     )
                     .child(div().flex_1())
+                    .child(
+                        icon_button("save-frame", "camera", false)
+                            .when(!self.frame_available(), |d| d.opacity(0.4))
+                            .tooltip(tip("Save frame as image", Some("Shift S")))
+                            .on_click(cx.listener(|this, _, _, cx| this.save_frame(cx))),
+                    )
                     .when(clip::SUPPORTED, |d| {
                         d.child(
                             icon_button("clip", "scissors", self.clip_bar_shown())
@@ -2463,6 +2522,44 @@ fn letterbox(bounds: Bounds<Pixels>, frame: Size<DevicePixels>) -> Bounds<Pixels
     )
 }
 
+/// Default file for a saved frame: next to the video, named for where it is,
+/// `name (frame 0-12-05).png`, then `name (frame 0-12-05 2).png` if that is taken.
+fn frame_path(source: &Path, stamp: &str) -> PathBuf {
+    let dir = source.parent().unwrap_or(Path::new(""));
+    let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "frame".into());
+    // `:` and `.` don't belong in file names.
+    let stamp = stamp.replace([':', '.'], "-");
+    (1..)
+        .map(|n| {
+            let name = if n == 1 { format!("{stem} (frame {stamp}).png") } else { format!("{stem} (frame {stamp} {n}).png") };
+            dir.join(name)
+        })
+        .find(|path| !path.exists())
+        .unwrap()
+}
+
+/// Frames are saved as PNG whatever name the dialog was given.
+fn with_png_extension(path: PathBuf) -> PathBuf {
+    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        path
+    } else {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".png");
+        path.with_file_name(name)
+    }
+}
+
+/// Writes BGRA pixels (as the engine hands them out) to a PNG.
+fn write_png(path: &Path, width: u32, height: u32, mut pixels: Vec<u8>) -> Result<(), String> {
+    for px in pixels.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let image = image::RgbaImage::from_raw(width, height, pixels).ok_or("The frame couldn't be read.")?;
+    image
+        .save_with_format(path, image::ImageFormat::Png)
+        .map_err(|err| format!("Couldn't save the frame ({err})."))
+}
+
 fn format_rate(rate: f64) -> String {
     let text = format!("{rate:.2}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
@@ -2505,7 +2602,29 @@ fn format_time(seconds: f64, reference: f64) -> String {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui exports its own `test` attribute, which would shadow the std one.
-    use super::{ClipRange, format_exact, format_precise};
+    use std::path::{Path, PathBuf};
+
+    use super::{ClipRange, format_exact, format_precise, frame_path, with_png_extension, write_png};
+
+    #[test]
+    fn frame_files() {
+        let dir = std::env::temp_dir().join(format!("reel-frame-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("holiday.mkv");
+        let first = frame_path(&source, "0:12:05");
+        assert_eq!(first, dir.join("holiday (frame 0-12-05).png"));
+
+        // BGRA in, RGBA PNG out.
+        write_png(&first, 1, 1, vec![10, 20, 30, 255]).unwrap();
+        let back = image::open(&first).unwrap().to_rgba8();
+        assert_eq!(back.get_pixel(0, 0).0, [30, 20, 10, 255]);
+        assert_eq!(frame_path(&source, "0:12:05"), dir.join("holiday (frame 0-12-05 2).png"));
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(with_png_extension("a/b".into()), PathBuf::from("a/b.png"));
+        assert_eq!(with_png_extension("a/b.PNG".into()), Path::new("a/b.PNG"));
+        assert_eq!(with_png_extension("a/b.jpg".into()), PathBuf::from("a/b.jpg.png"));
+    }
 
     #[test]
     fn times_to_the_frame() {

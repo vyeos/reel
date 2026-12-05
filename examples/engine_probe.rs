@@ -63,6 +63,14 @@ fn main() {
     let w = f.width;
     assert!(marker_at(&f, &[(w - 5, 5), (w - 12, 20), (w - 20, 38)]), "after 90 deg cw the marker should be top-right");
     println!("ok  rotation 90 cw (marker moved to top-right)");
+
+    // A capture is full size whatever the viewport, and turned like the view.
+    let (reply, answer) = flume::bounded(1);
+    engine.send(Command::Capture(reply));
+    let f = answer.recv_timeout(Duration::from_secs(5)).expect("no captured frame");
+    assert_eq!((f.width, f.height), (720, 1280));
+    assert!(marker_at(&f, &[(f.width - 10, 10), (f.width - 30, 50)]), "the capture should be turned too");
+    println!("ok  capture at full size, rotated: {}x{}", f.width, f.height);
     engine.send(Command::SetRotation(0));
     engine.send(Command::SetViewport(0, 0));
 

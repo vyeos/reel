@@ -8,6 +8,7 @@
 //! Frame pacing: while playing, the thread wakes once per display vblank. When
 //! paused it sleeps on the command channel, so an idle player costs no CPU.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -123,7 +124,7 @@ struct Backend {
     has_frame: bool,
     pending_seek: Option<(f64, bool)>,
     /// Whether frames come out with a zero alpha channel and need patching.
-    fix_alpha: Option<bool>,
+    fix_alpha: Cell<Option<bool>>,
     last_publish: Instant,
 }
 
@@ -182,7 +183,7 @@ impl Backend {
                 redraw: false,
                 has_frame: false,
                 pending_seek: None,
-                fix_alpha: None,
+                fix_alpha: Cell::new(None),
                 last_publish: Instant::now(),
             })
         }
@@ -274,6 +275,11 @@ impl Backend {
                     }
                 }
                 Command::Release => self.release(),
+                Command::Capture(reply) if self.loaded => {
+                    if let Some(frame) = self.capture() {
+                        let _ = reply.send(frame);
+                    }
+                }
                 _ => {}
             }
         }
@@ -283,7 +289,7 @@ impl Backend {
         self.loaded = false;
         self.has_frame = false;
         self.pending_seek = None;
-        self.fix_alpha = None;
+        self.fix_alpha.set(None);
         self.snapshot = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
         *self.shared.frame.lock().unwrap() = None;
         self.publish(true);
@@ -307,7 +313,7 @@ impl Backend {
         self.loaded = false;
         self.has_frame = false;
         self.pending_seek = None;
-        self.fix_alpha = None;
+        self.fix_alpha.set(None);
         self.snapshot = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
         *self.shared.frame.lock().unwrap() = None;
         match create_engine(&self.manager, self.tx.clone()) {
@@ -475,6 +481,11 @@ impl Backend {
             return Ok(());
         }
         self.targets = None;
+        self.targets = Some(self.make_targets(width, height)?);
+        Ok(())
+    }
+
+    fn make_targets(&self, width: u32, height: u32) -> windows::core::Result<Targets> {
         let mut desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -494,19 +505,29 @@ impl Backend {
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
         let mut staging = None;
         unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut staging))? };
-        self.targets = Some(Targets {
-            width,
-            height,
-            render_target: render_target.unwrap(),
-            staging: staging.unwrap(),
-        });
-        Ok(())
+        Ok(Targets { width, height, render_target: render_target.unwrap(), staging: staging.unwrap() })
     }
 
     fn read_frame(&mut self) -> Option<Frame> {
         let (w, h) = self.target_size()?;
         self.ensure_targets(w, h).ok()?;
-        let targets = self.targets.as_ref()?;
+        self.transfer(self.targets.as_ref()?)
+    }
+
+    /// The frame on screen at the video's own size, for saving. Textures this
+    /// size are only needed once, so they aren't kept.
+    fn capture(&mut self) -> Option<Frame> {
+        if !self.has_frame {
+            return None;
+        }
+        let (w, h) = self.display_size()?;
+        let targets = self.make_targets(w, h).ok()?;
+        self.transfer(&targets)
+    }
+
+    /// Draws the current frame into `targets` and reads it back, turned.
+    fn transfer(&self, targets: &Targets) -> Option<Frame> {
+        let (w, h) = (targets.width, targets.height);
         unsafe {
             let dst = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
             let border = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
@@ -523,7 +544,8 @@ impl Backend {
             self.context.Unmap(&targets.staging, 0);
 
             let mut frame = frame;
-            let fix = *self.fix_alpha.get_or_insert_with(|| frame.data.get(3).is_some_and(|&a| a == 0));
+            let fix = self.fix_alpha.get().unwrap_or_else(|| frame.data.get(3).is_some_and(|&a| a == 0));
+            self.fix_alpha.set(Some(fix));
             if fix {
                 for px in frame.data.chunks_exact_mut(4) {
                     px[3] = 255;

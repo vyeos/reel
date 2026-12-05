@@ -69,6 +69,10 @@ pub enum Command {
     SetRotation(u16),
     /// Size in device pixels of the area the video is shown in.
     SetViewport(u32, u32),
+    /// Sends back the frame on screen at the video's own size, turned the way it
+    /// is shown. A backend that can't (only Windows can for now) drops the sender
+    /// without answering, and the UI saves the frame it shows instead.
+    Capture(flume::Sender<Frame>),
     /// Lets go of the open file so it can be replaced on disk, and waits in the
     /// loading state for the next `Open`. Only the Windows backend acts on it
     /// (trimming, its only user, is Windows-only for now).
