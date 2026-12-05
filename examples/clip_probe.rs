@@ -47,7 +47,7 @@ fn main() {
     };
     for (start, end) in ranges {
         let dest = dir.join(format!("clip-{start}-{end}.mp4"));
-        let request = clip::Request { source: source.clone(), dest: dest.clone(), start, end };
+        let request = clip::Request { source: source.clone(), dest: dest.clone(), start, end, rotation: 0 };
         let began = Instant::now();
         match clip::run(&request, &AtomicU32::new(0), &AtomicBool::new(false)) {
             clip::Outcome::Done => {}
@@ -60,7 +60,7 @@ fn main() {
 
     // Cancelling part way leaves nothing behind.
     let dest = dir.join("cancelled.mp4");
-    let job = clip::start(clip::Request { source: source.clone(), dest: dest.clone(), start: 0.0, end: 20.0 });
+    let job = clip::start(clip::Request { source: source.clone(), dest: dest.clone(), start: 0.0, end: 20.0, rotation: 0 });
     let deadline = Instant::now() + Duration::from_secs(20);
     while job.progress() < 0.05 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
@@ -85,13 +85,34 @@ fn main() {
     // An existing file is only replaced once the new clip is complete.
     let keep = dir.join("existing.mp4");
     std::fs::write(&keep, b"old").unwrap();
-    let bad = clip::Request { source: dir.join("missing.mp4"), dest: keep.clone(), start: 0.0, end: 1.0 };
+    let bad = clip::Request { source: dir.join("missing.mp4"), dest: keep.clone(), start: 0.0, end: 1.0, rotation: 0 };
     let clip::Outcome::Failed(message) = clip::run(&bad, &AtomicU32::new(0), &AtomicBool::new(false)) else {
         panic!("a missing source should fail")
     };
     println!("ok  missing source fails: {message}");
     assert_eq!(std::fs::read(&keep).unwrap(), b"old");
     println!("ok  failed export leaves the existing file alone");
+
+    // A turn picked in Reel is written as the MP4's rotation, clockwise as shown.
+    for rotation in [0u16, 90, 180, 270] {
+        let dest = dir.join(format!("turned-{rotation}.mp4"));
+        let request = clip::Request { source: source.clone(), dest: dest.clone(), start: 1.0, end: 2.0, rotation };
+        let clip::Outcome::Done = clip::run(&request, &AtomicU32::new(0), &AtomicBool::new(false)) else {
+            panic!("turned export failed")
+        };
+        let shown = display_rotation(&dest);
+        println!("ok  turned {rotation}°: the file asks players for {shown}° clockwise");
+        assert_eq!(shown, rotation, "the clip should play turned {rotation}° clockwise");
+    }
+    // A file that is already turned keeps its turn, and Reel's adds to it.
+    let dest = dir.join("turned-twice.mp4");
+    let request =
+        clip::Request { source: dir.join("turned-90.mp4"), dest: dest.clone(), start: 0.0, end: 0.5, rotation: 180 };
+    let clip::Outcome::Done = clip::run(&request, &AtomicU32::new(0), &AtomicBool::new(false)) else {
+        panic!("turned export failed")
+    };
+    assert_eq!(display_rotation(&dest), 270, "90° in the file and 180° in Reel make 270°");
+    println!("ok  a file's own turn and Reel's add up");
 
     std::fs::remove_dir_all(&dir).unwrap();
     println!("all checks passed");
@@ -205,6 +226,31 @@ fn check(path: &Path, start: f64, end: f64) {
         // Anything under a frame is in step.
         assert!((click - wanted_click).abs() < 1.0 / FPS, "sound is out of step with the picture");
     }
+}
+
+/// The clockwise turn the video track's `tkhd` matrix asks players for, in degrees.
+fn display_rotation(path: &Path) -> u16 {
+    let bytes = std::fs::read(path).unwrap();
+    let be32 = |i: usize| i32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());
+    // Each `tkhd`; the video track's is the one with a width.
+    for at in (4..bytes.len() - 4).filter(|&i| &bytes[i..i + 4] == b"tkhd") {
+        let body = at + 4;
+        let matrix = body + if bytes[body] == 1 { 52 } else { 40 };
+        let width = be32(matrix + 36);
+        if width == 0 {
+            continue;
+        }
+        // 16.16 fixed point: [a b; c d], with x' = a x + c y and y' = b x + d y.
+        let (a, b) = (be32(matrix) >> 16, be32(matrix + 4) >> 16);
+        return match (a, b) {
+            (1, 0) => 0,
+            (0, 1) => 90,
+            (-1, 0) => 180,
+            (0, -1) => 270,
+            other => panic!("unexpected tkhd matrix {other:?}"),
+        };
+    }
+    panic!("no video tkhd in {}", path.display())
 }
 
 /// Which frame of the test clip this is, read from the sweeping bar and the progress strip.

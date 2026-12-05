@@ -623,6 +623,8 @@ impl Player {
     fn save_clip(&mut self, cx: &mut Context<Self>) {
         let (Some(range), Some(source)) = (self.exportable(), self.source.clone()) else { return };
         let has_video = self.snap.has_video;
+        // The clip is saved turned the way it is shown.
+        let rotation = self.rotation;
         let suggested = clip::suggested_path(&source, has_video);
         let dir = suggested.parent().map(Path::to_path_buf).unwrap_or_default();
         let name = suggested.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -630,7 +632,7 @@ impl Player {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = answer.await else { return };
             let dest = clip::with_clip_extension(path, has_video);
-            let request = clip::Request { source, dest, start: range.start, end: range.end };
+            let request = clip::Request { source, dest, start: range.start, end: range.end, rotation };
             this.update(cx, |player, cx| player.start_export(request, ExportKind::Save, cx)).ok();
         })
         .detach();
@@ -653,11 +655,16 @@ impl Player {
 
         let duration = self.snap.duration;
         let span = format!("{} to {}", format_precise(range.start, duration), format_precise(range.end, duration));
+        let turned = if has_video && self.rotation != 0 {
+            format!(" The picture is saved turned {}°, as shown.", self.rotation)
+        } else {
+            String::new()
+        };
         let detail = if target == source {
-            format!("Only {span} is kept; the rest is removed from the file. This can't be undone.")
+            format!("Only {span} is kept; the rest is removed from the file.{turned} This can't be undone.")
         } else {
             format!(
-                "Only {span} is kept, saved as {}, and {name} is deleted. This can't be undone.",
+                "Only {span} is kept, saved as {}, and {name} is deleted.{turned} This can't be undone.",
                 file_name(&target)
             )
         };
@@ -671,6 +678,7 @@ impl Player {
                 dest: clip::trim_scratch_path(&source, has_video),
                 start: range.start,
                 end: range.end,
+                rotation: self.rotation,
             },
             original: source,
             target,

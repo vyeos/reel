@@ -116,7 +116,7 @@ unsafe fn transcode(request: &Request, dest: &Path, hardware: bool, progress: &A
         let mut video = match video {
             Some((index, native)) => {
                 reader.SetStreamSelection(index, true)?;
-                let (sink, duration) = add_video(&reader, &writer, index, &native)?;
+                let (sink, duration) = add_video(&reader, &writer, index, &native, request.rotation)?;
                 frame_duration = duration;
                 Some(Track { source: index, sink, done: false })
             }
@@ -242,6 +242,7 @@ unsafe fn add_video(
     writer: &IMFSinkWriter,
     index: u32,
     native: &IMFMediaType,
+    rotation: u16,
 ) -> Result<(u32, i64), Error> {
     unsafe {
         let (w, h) = native.GetUINT64(&MF_MT_FRAME_SIZE).map(unpack).unwrap_or((0, 0));
@@ -294,8 +295,11 @@ unsafe fn add_video(
         output.SetUINT64(&MF_MT_FRAME_RATE, pack(num, den))?;
         output.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, aspect)?;
         output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
-        // Phone videos are often stored sideways with a rotation flag: keep it.
-        if let Ok(rotation) = native.GetUINT32(&MF_MT_VIDEO_ROTATION) {
+        // Phone videos are often stored sideways with a rotation flag: keep it, and
+        // add the turn picked in Reel on top.
+        let own = native.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0);
+        let rotation = combined_rotation(own, rotation);
+        if rotation != 0 || own != 0 {
             output.SetUINT32(&MF_MT_VIDEO_ROTATION, rotation)?;
         }
 
@@ -308,6 +312,13 @@ unsafe fn add_video(
         writer.SetInputMediaType(stream, &input, &encoding)?;
         Ok((stream, (HNS * den as f64 / num as f64).round() as i64))
     }
+}
+
+/// A file's own rotation turned a further `clockwise` degrees. The MP4 sink
+/// writes `MF_MT_VIDEO_ROTATION` as a clockwise turn for players to apply
+/// (checked by `examples/clip_probe.rs`), so the two add up.
+fn combined_rotation(own: u32, clockwise: u16) -> u32 {
+    (own + u32::from(clockwise)) % 360
 }
 
 /// Layout of the decoded sound.

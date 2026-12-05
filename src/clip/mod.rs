@@ -30,6 +30,10 @@ pub struct Request {
     /// Range to keep, in seconds.
     pub start: f64,
     pub end: f64,
+    /// Turn the picture this many degrees clockwise (0, 90, 180 or 270), on top
+    /// of any turn the file already asks for. Written as the MP4's rotation, the
+    /// way phones do it, so players show the clip the way it looked in Reel.
+    pub rotation: u16,
 }
 
 pub enum Outcome {
@@ -229,12 +233,12 @@ mod tests {
     fn too_short_or_self_overwriting_requests_fail() {
         let progress = AtomicU32::new(0);
         let cancel = AtomicBool::new(false);
-        let short = Request { source: "a.mp4".into(), dest: "b.mp4".into(), start: 1.0, end: 1.05 };
+        let short = Request { source: "a.mp4".into(), dest: "b.mp4".into(), start: 1.0, end: 1.05, rotation: 0 };
         assert!(matches!(run(&short, &progress, &cancel), Outcome::Failed(_)));
 
         let file = std::env::temp_dir().join(format!("reel-clip-self-{}.mp4", std::process::id()));
         std::fs::write(&file, b"keep me").unwrap();
-        let onto_self = Request { source: file.clone(), dest: file.clone(), start: 0.0, end: 1.0 };
+        let onto_self = Request { source: file.clone(), dest: file.clone(), start: 0.0, end: 1.0, rotation: 0 };
         assert!(matches!(run(&onto_self, &progress, &cancel), Outcome::Failed(_)));
         assert_eq!(std::fs::read(&file).unwrap(), b"keep me");
         std::fs::remove_file(&file).unwrap();
