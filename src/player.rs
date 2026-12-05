@@ -1570,18 +1570,7 @@ impl Player {
                     .size_full(),
             )
             .when_some(clip_marks, |d, (start, end)| {
-                // The marked part: a faint band behind the track, a hairline post at each end.
-                let post = |id: &'static str, at: f32, dragging: bool| {
-                    div()
-                        .id(id)
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(relative(at))
-                        .ml(px(-1.))
-                        .w(px(2.))
-                        .bg(if dragging { theme::accent_hover() } else { theme::accent() })
-                };
+                // The marked part: a faint band behind the track.
                 d.child(
                     div()
                         .absolute()
@@ -1591,8 +1580,6 @@ impl Player {
                         .w(relative(end - start))
                         .bg(theme::accent_subtle()),
                 )
-                .child(post("clip-start-post", start, self.drag == Some(Drag::ClipStart)))
-                .child(post("clip-end-post", end, self.drag == Some(Drag::ClipEnd)))
             })
             .child(
                 div()
@@ -1625,6 +1612,22 @@ impl Player {
                             .bg(theme::accent()),
                     ),
             )
+            .when_some(clip_marks, |d, (start, end)| {
+                // A solid post at each end of the clip, drawn over the track so it isn't broken by it.
+                let post = |id: &'static str, at: f32, dragging: bool| {
+                    div()
+                        .id(id)
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(at))
+                        .ml(px(-1.))
+                        .w(px(2.))
+                        .bg(if dragging { theme::accent_hover() } else { theme::accent() })
+                };
+                d.child(post("clip-start-post", start, self.drag == Some(Drag::ClipStart)))
+                    .child(post("clip-end-post", end, self.drag == Some(Drag::ClipEnd)))
+            })
             .child(
                 // Knob: appears on hover and while dragging.
                 div()
