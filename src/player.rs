@@ -115,7 +115,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("m", ToggleMute, ctx),
         KeyBinding::new("f", ToggleFullscreen, ctx),
         KeyBinding::new("f11", ToggleFullscreen, ctx),
-        KeyBinding::new("alt-enter", ToggleFullscreen, ctx),
         KeyBinding::new("escape", Escape, ctx),
         KeyBinding::new("]", SpeedUp, ctx),
         KeyBinding::new("[", SpeedDown, ctx),

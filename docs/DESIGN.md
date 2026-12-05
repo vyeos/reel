@@ -18,9 +18,29 @@ per-app.
    thin lines, square corners, numbers in a mono with a fixed width. No
    gradients, glows, glass or bouncy motion.
 5. **Everything has a key.** Every action has a shortcut. Tooltips name the
-   shortcut, and `?` opens the full list.
+   shortcut, and `?` opens the full list. Keys shared with the sibling apps
+   are the same in all of them (see Shared keys).
 6. **One self-contained binary.** Icons and fonts are compiled in. The app
    looks the same on every machine and needs no installed fonts.
+
+## Shared keys
+
+Still, Reel and Leaf answer the same keys for the actions they share, so
+moving between them needs no relearning. A new app binds these too, for
+whichever of the actions it has. On macOS, Ctrl is Cmd.
+
+| Action | Keys | Apps |
+| --- | --- | --- |
+| Full screen | `F` or `F11` | All |
+| Leave full screen | `Esc`, once nothing else is open to close | All |
+| Shortcuts panel | `?` | All |
+| Zoom in / out | `Ctrl =` / `Ctrl -` | Still, Leaf |
+| Fit (to window, or the page) | `Ctrl 0` | Still, Leaf |
+| Actual size | `Ctrl 1` | Still, Leaf |
+| Fit width | `Ctrl 2` | Leaf |
+
+Tooltips and the shortcuts panel show these keys. Keep this list short: a
+shared action gets one key (two at most), not a key for every habit.
 
 ## Type
 

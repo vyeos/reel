@@ -16,14 +16,15 @@ A minimal, fast video player for the desktop, written in Rust with
 | Open | File picker, drag and drop, `reel clip.mp4`, Open with |
 | Playback | Play/pause, seek by a step you pick in Settings (5, 10, 15 or 30 s), frame step, scrubbing with the time under the pointer |
 | Speed | 0.25× to 3× |
-| View | Full screen with auto-hiding controls, rotate in 90° steps |
+| View | Full screen with auto-hiding controls (`F` or `F11`; `Esc` leaves it), rotate in 90° steps |
 | Audio | Volume, mute, mouse-wheel volume |
 | Clips | Mark a start and end (`I` / `O`, or drag the marks on the seek bar), then save that part as a new MP4 or trim the file down to it. Cuts are frame-exact, and the clip keeps the rotation you set. Windows only for now |
 | Shortcuts | Press `?` in the app for the full list |
 | Themes | Charcoal, Midnight, Graphite or the light Paper, in any accent, for all three apps or just this one (`Ctrl ,`). A saved theme shows up in Still, Reel and Leaf; export it as a `.theme` file to share, or import one you're sent |
 | Updates | Looks for a new release when it starts and every six hours, downloads it in the background, and installs it when you click **Update** in the title bar. Can be turned off in Settings |
 
-On macOS, Ctrl is ⌘.
+On macOS, Ctrl is ⌘. Full screen and the shortcuts panel use the same keys in
+Still, Reel and Leaf.
 
 | Shortcuts | Speed |
 | --- | --- |
