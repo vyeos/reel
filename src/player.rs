@@ -1487,8 +1487,19 @@ impl Player {
                     )
                     .child(self.render_volume_slider(cx))
                     .child(
+                        // The level as a number; faint while muted, so it says what unmuting gives back.
                         div()
-                            .ml(px(12.))
+                            .flex_none()
+                            .w(px(36.))
+                            .ml(px(8.))
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.))
+                            .text_color(if self.muted { theme::text_faint() } else { theme::text_muted() })
+                            .child(format!("{}%", (self.volume * 100.0).round())),
+                    )
+                    .child(
+                        div()
+                            .ml(px(6.))
                             .flex()
                             .items_baseline()
                             .gap(px(6.))
