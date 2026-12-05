@@ -14,11 +14,13 @@ A minimal, fast video player for the desktop, written in Rust with
 | Feature | Details |
 | --- | --- |
 | Open | File picker, drag and drop, `reel clip.mp4`, Open with |
-| Playback | Play/pause, seek by a step you pick in Settings (5, 10, 15 or 30 s), frame step, scrubbing with the time under the pointer |
+| Playback | Play/pause, seek by a step you pick in Settings (5, 10, 15 or 30 s), frame step, scrubbing with the time under the pointer. Times read to the frame (`m:ss:ff`; hundredths on macOS, which doesn't report a frame rate yet) |
 | Speed | 0.25× to 3× |
 | View | Full screen with auto-hiding controls (`F` or `F11`; `Esc` leaves it), rotate in 90° steps |
-| Audio | Volume, mute, mouse-wheel volume |
-| Clips | Mark a start and end (`I` / `O`, or drag the marks on the seek bar), then save that part as a new MP4 or trim the file down to it. Cuts are frame-exact, and the clip keeps the rotation you set. Windows only for now |
+| Crop | Drag a frame on the picture or pick an aspect ratio (`Shift C`), then Apply. Kept in saved clips, trims and frames. Windows only for now |
+| Frames | Save the frame on screen as a PNG (`Shift S`, or the camera button), turned and cropped as shown. On Windows it's taken at the video's own size |
+| Audio | Volume (shown as a number beside its slider), mute, mouse-wheel volume |
+| Clips | Mark a start and end (`I` / `O`, or drag the marks on the seek bar), then save that part as a new MP4 or trim the file down to it. Cuts are frame-exact, and the clip keeps the rotation and crop you set. Windows only for now |
 | Shortcuts | Press `?` in the app for the full list |
 | Themes | Charcoal, Midnight, Graphite or the light Paper, in any accent, for all three apps or just this one (`Ctrl ,`). A saved theme shows up in Still, Reel and Leaf; export it as a `.theme` file to share, or import one you're sent |
 | Updates | Looks for a new release when it starts and every six hours, downloads it in the background, and installs it when you click **Update** in the title bar. Can be turned off in Settings |
@@ -33,7 +35,8 @@ Still, Reel and Leaf.
 Decoding is done by the system, in hardware where it can: Media Foundation on
 Windows, AVFoundation on macOS and GStreamer on Linux. Frames are scaled on
 the GPU to the size they're shown at before Reel reads them, so a 4K file in
-a small window costs what a small video does.
+a small window costs what a small video does. Reel holds only a couple of
+frames in memory: the one on screen and the next on its way.
 
 ## Install
 

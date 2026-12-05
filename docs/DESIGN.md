@@ -47,7 +47,7 @@ shared action gets one key (two at most), not a key for every habit.
 | Role | Face | Size | Notes |
 | --- | --- | --- | --- |
 | Interface text | Barlow Semi Condensed | 14 px | Regular. Medium on buttons, SemiBold for headings. |
-| Numbers, file details, keys | Azeret Mono | 11.5–12 px | Timecodes, resolution, keyboard keys, file formats. |
+| Numbers, file details, keys | Azeret Mono | 11.5–12 px | Timecodes, resolution, keyboard keys, file formats, the volume. Timecodes read to the frame, `m:ss:ff` (hundredths when the frame rate isn't known), and never run past the file's length. |
 | Small labels | Barlow Semi Condensed | 12 px SemiBold, capitals, tracked | "NO MEDIA", group headings. |
 | Headline | Barlow Semi Condensed | 26–28 px SemiBold | At most one per screen. |
 
@@ -166,7 +166,16 @@ only.
 - **Top bar:** brand mark, document name, details in the mono (resolution,
   length), then app actions (open, shortcuts), then caption buttons.
 - **Bottom bar:** full-width progress line on top. Under it, primary
-  controls on the left and view controls on the right.
+  controls on the left and view controls on the right (rotate, crop, save
+  frame). The volume shows as a number beside its slider, faint while muted.
+  Clip marks are posts drawn over the seek track, so the clip reads as one
+  solid line.
+- **Don't repeat the bars over the picture.** Volume, mute, speed and clip
+  marks show in the control bar, so they get no on-screen message; in full
+  screen the bar comes up instead. On-screen messages are for what the bars
+  don't show (the rotation, a saved file, an error).
+- **Crop** works as in Still: drag a frame on the picture or pick an aspect
+  ratio (`A`, `X` turns it), then Apply with `Enter`.
 - **Empty state:** small accent label, one headline, one sentence, a primary
   button with its shortcut inside, a secondary button, and a large faint
   icon to the right.
