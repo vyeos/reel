@@ -263,3 +263,34 @@ fn copy_rotated(src: &[u8], pitch: usize, w: u32, h: u32, rotation: u16) -> Fram
 
     Frame { width: out_w as u32, height: out_h as u32, data }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frames are decoded at the size they are shown, never larger: the GPU
+    /// scales up for free, and a frame costs width × height × 4 bytes.
+    #[test]
+    fn frames_fit_the_viewport_and_are_never_upscaled() {
+        // A 4K video in a 1280×720 window comes out at 1280×720.
+        assert_eq!(output_size((3840, 2160), (1280, 720), 0), (1280, 720));
+        // Turned sideways it must fit 720 wide once turned: decoded at 720×406
+        // (sizes are rounded up to even), shown as 406×720.
+        assert_eq!(output_size((3840, 2160), (1280, 720), 90), (720, 406));
+        // A small video in a large window keeps its own size.
+        assert_eq!(output_size((640, 360), (2560, 1440), 0), (640, 360));
+        // Before the viewport is known, the video's own size.
+        assert_eq!(output_size((1920, 1080), (0, 0), 0), (1920, 1080));
+    }
+
+    #[test]
+    fn rotating_a_copy_turns_it() {
+        // 2×1 BGRA, padded rows: pitch 12 bytes.
+        let src = [1, 1, 1, 1, 2, 2, 2, 2, 0, 0, 0, 0];
+        let turned = copy_rotated(&src, 12, 2, 1, 90);
+        assert_eq!((turned.width, turned.height), (1, 2));
+        assert_eq!(turned.data, [1, 1, 1, 1, 2, 2, 2, 2]);
+        let flipped = copy_rotated(&src, 12, 2, 1, 180);
+        assert_eq!(flipped.data, [2, 2, 2, 2, 1, 1, 1, 1]);
+    }
+}
