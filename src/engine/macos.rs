@@ -46,7 +46,9 @@ pub(crate) struct Backend {
     output: Option<Retained<AVPlayerItemVideoOutput>>,
     /// Size the current output was created for.
     output_dims: (u32, u32),
-    /// Newest buffer, kept so rotation can be redrawn while paused.
+    /// Newest buffer, kept while paused so a rotation can be redrawn. Let go
+    /// while playing, where the next one comes a frame later anyway: holding
+    /// it keeps one more of AVFoundation's frame buffers out of its pool.
     last_buffer: Option<Retained<CVPixelBuffer>>,
     loaded: bool,
     snapshot: Snapshot,
@@ -133,6 +135,11 @@ impl Backend {
                 Command::SetRotation(rotation) => {
                     self.rotation = rotation % 360;
                     self.redraw = true;
+                    // Paused with no buffer kept (it was let go while playing):
+                    // re-seek in place for one, as `ensure_output` does.
+                    if self.loaded && !self.playing() && self.last_buffer.is_none() && self.pending_seek.is_none() {
+                        self.pending_seek = Some((self.player.currentTime().seconds(), false));
+                    }
                 }
                 Command::SetViewport(w, h) => {
                     if (w, h) != self.viewport {
@@ -207,6 +214,9 @@ impl Backend {
                     *self.shared.frame.lock().unwrap() = Some(frame);
                     new_frame = true;
                 }
+            }
+            if self.playing() {
+                self.last_buffer = None;
             }
 
             let duration = item.duration().seconds();
