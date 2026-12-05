@@ -1443,13 +1443,16 @@ impl Player {
             "volume"
         };
 
+        // The clip bar brings its own height and divider, so the top padding
+        // (room above the seek bar) would only push its contents off centre.
+        let clipping = self.clip_bar_shown();
         div()
             .px(px(12.))
-            .pt(px(4.))
+            .pt(px(if clipping { 0. } else { 4. }))
             .pb(px(6.))
             .flex()
             .flex_col()
-            .when(self.clip_bar_shown(), |d| d.child(self.render_clip_bar(cx)))
+            .when(clipping, |d| d.child(self.render_clip_bar(cx)))
             .child(self.render_seek_bar(cx))
             .child(
                 div()
