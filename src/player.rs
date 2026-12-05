@@ -455,7 +455,7 @@ impl Player {
 
     /// A time in the open file, to the frame (see [`format_exact`]).
     fn exact(&self, seconds: f64) -> String {
-        format_exact(seconds, self.snap.duration, self.snap.frame_rate)
+        format_exact(at_most(seconds, self.snap.duration), self.snap.duration, self.snap.frame_rate)
     }
 
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -2091,7 +2091,7 @@ impl Player {
                         .font_family(MONO_FONT)
                         .text_size(px(12.))
                         .text_color(theme::text())
-                        .child(at.map(|t| format_exact(t, duration, fps)).unwrap_or_else(|| "–".into())),
+                        .child(at.map(|t| format_exact(at_most(t, duration), duration, fps)).unwrap_or_else(|| "–".into())),
                 )
         };
 
@@ -3003,6 +3003,13 @@ fn format_precise(seconds: f64, reference: f64) -> String {
     format!("{}.{:02}", format_time((hundredths / 100) as f64, reference), hundredths % 100)
 }
 
+/// A time no later than the end of the file. The engine can report a position
+/// a hair past the stated length (an audio track that runs longer), which
+/// would read a frame past the end: `0:20:01 / 0:20:00`.
+fn at_most(seconds: f64, duration: f64) -> f64 {
+    if duration.is_finite() && duration > 0.0 { seconds.min(duration) } else { seconds }
+}
+
 /// A time to the frame: `m:ss:ff` (`h:mm:ss:ff` past an hour), where `ff`
 /// counts frames into the second. Without a frame rate, hundredths (`m:ss.cc`).
 fn format_exact(seconds: f64, reference: f64, fps: f64) -> String {
@@ -3035,7 +3042,7 @@ mod tests {
     // Not `super::*`: gpui exports its own `test` attribute, which would shadow the std one.
     use std::path::{Path, PathBuf};
 
-    use super::{ClipRange, format_exact, format_precise, frame_path, with_png_extension, write_png};
+    use super::{ClipRange, at_most, format_exact, format_precise, frame_path, with_png_extension, write_png};
 
     #[test]
     fn frame_files() {
@@ -3067,6 +3074,9 @@ mod tests {
         assert_eq!(format_exact(29.0 / ntsc, 60.0, ntsc), "0:00:29");
         assert_eq!(format_exact(30.0 / ntsc, 60.0, ntsc), "0:01:00");
         assert_eq!(format_exact(1.5, 60.0, 0.0), "0:01.50", "no frame rate: hundredths");
+        // At the end the position can run past the stated length; it reads as the length.
+        assert_eq!(format_exact(at_most(20.04, 20.02), 20.02, 30.0), format_exact(20.02, 20.02, 30.0));
+        assert_eq!(at_most(5.0, 0.0), 5.0, "no length yet: left alone");
     }
 
     #[test]
