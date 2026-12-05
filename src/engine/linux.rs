@@ -316,7 +316,8 @@ impl Backend {
     /// Frame rate of the current video stream (0/1 in the caps means variable: `None`).
     fn frame_rate(&self) -> Option<f64> {
         let pad = self.playbin.emit_by_name::<Option<gst::Pad>>("get-video-pad", &[&0i32])?;
-        let info = gst_video::VideoInfo::from_caps(&pad.current_caps()?).ok()?;
+        let caps = pad.current_caps()?;
+        let info = gst_video::VideoInfo::from_caps(&caps).ok()?;
         let fps = info.fps();
         (fps.numer() > 0 && fps.denom() > 0).then(|| fps.numer() as f64 / fps.denom() as f64)
     }
