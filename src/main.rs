@@ -5,6 +5,7 @@
 //! - [`player`]: the GPUI view (title bar, stage, controls, menus, shortcuts)
 //! - [`clip`]: saving a range of the file as a new clip, or trimming it
 //! - [`theme`]: colors and fonts, from the theme in use
+//! - [`prefs`]: Reel's own settings (seek step), shown in the Settings panel
 //! - [`family`]: what Reel shares with Still and Leaf: themes, updates, the Settings panel
 //! - [`platform`]: app id, macOS menu bar and Dock icon, "Open with" paths
 //! - [`assets`]: embedded icons and fonts
@@ -18,6 +19,7 @@ mod engine;
 mod family;
 mod platform;
 mod player;
+mod prefs;
 mod theme;
 
 use std::path::PathBuf;

@@ -14,7 +14,7 @@ A minimal, fast video player for the desktop, written in Rust with
 | Feature | Details |
 | --- | --- |
 | Open | File picker, drag and drop, `reel clip.mp4`, Open with |
-| Playback | Play/pause, seek 5 s / 10 s, frame step, scrubbing with the time under the pointer |
+| Playback | Play/pause, seek by a step you pick in Settings (5, 10, 15 or 30 s), frame step, scrubbing with the time under the pointer |
 | Speed | 0.25× to 3× |
 | View | Full screen with auto-hiding controls, rotate in 90° steps |
 | Audio | Volume, mute, mouse-wheel volume |

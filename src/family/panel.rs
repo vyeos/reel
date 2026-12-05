@@ -3,6 +3,9 @@
 //! [`Settings`] owns the theme state and the update check for the window. The
 //! app keeps one, shows it docked like the shortcuts panel when it's open,
 //! closes it on [`Closed`], and draws [`update_button`] in its title bar.
+//! An app with settings of its own hands the panel a view for them
+//! ([`Settings::set_app_section`]), drawn between Theme and Updates with
+//! [`section`], [`label`] and [`segment`] so it matches.
 //! Colors and fonts come from the app's `theme` module, which reads the look
 //! this sets ([`palette::set_look`]).
 
@@ -53,6 +56,8 @@ pub struct Settings {
     _schedule: Task<()>,
     work: Option<Task<()>>,
     theme_work: Option<Task<()>>,
+    /// The app's own settings, if it has any.
+    app_section: Option<AnyView>,
 }
 
 impl EventEmitter<Closed> for Settings {}
@@ -78,6 +83,7 @@ impl Settings {
             _schedule: Task::ready(()),
             work: None,
             theme_work: None,
+            app_section: None,
         };
         settings._watch = settings.watch(cx);
         settings._schedule = settings.schedule(cx);
@@ -128,6 +134,12 @@ impl Settings {
                 cx.background_executor().timer(update::CHECK_EVERY).await;
             }
         })
+    }
+
+    /// Shows the app's own settings between Theme and Updates.
+    pub fn set_app_section(&mut self, view: AnyView, cx: &mut Context<Self>) {
+        self.app_section = Some(view);
+        cx.notify();
     }
 
     // Themes
@@ -504,7 +516,7 @@ impl Render for Tip {
 // app's own widgets, so the panel is the same code in every app.
 
 /// Small label in tracked capitals (GPUI has no letter spacing: a box per letter).
-fn label(text: &str) -> Div {
+pub fn label(text: &str) -> Div {
     div()
         .flex()
         .gap(px(6.))
@@ -547,7 +559,7 @@ fn button(id: &'static str, text: &'static str, primary: bool, enabled: bool) ->
         .child(text)
 }
 
-fn segment(id: &'static str, text: String, selected: bool) -> Stateful<Div> {
+pub fn segment(id: impl Into<ElementId>, text: String, selected: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex_1()
@@ -579,7 +591,7 @@ fn swatch(id: impl Into<ElementId>, color: Hsla, selected: bool) -> Stateful<Div
         .child(div().size(px(18.)).rounded_full().bg(color))
 }
 
-fn section(title: &str) -> Div {
+pub fn section(title: &str) -> Div {
     div()
         .flex_none()
         .px(px(16.))
@@ -920,6 +932,7 @@ impl Render for Settings {
                             ),
                     )
                     .child(self.render_theme_section(cx))
+                    .when_some(self.app_section.clone(), |d, view| d.child(view))
                     .child(self.render_update_section(cx))
                     .child(
                         div()

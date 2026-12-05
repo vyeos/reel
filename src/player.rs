@@ -12,6 +12,7 @@ use crate::family::{
     self,
     panel::{Closed, Settings},
 };
+use crate::prefs::Playback;
 use crate::theme::{self, MONO_FONT, UI_FONT};
 
 actions!(
@@ -21,8 +22,6 @@ actions!(
         TogglePlay,
         SeekBack,
         SeekForward,
-        SeekBackLong,
-        SeekForwardLong,
         VolumeUp,
         VolumeDown,
         ToggleMute,
@@ -49,8 +48,6 @@ actions!(
 );
 
 const SPEEDS: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
-const SEEK_SHORT: f64 = 5.0;
-const SEEK_LONG: f64 = 10.0;
 const VOLUME_STEP: f64 = 0.05;
 const CHROME_HIDE_AFTER: Duration = Duration::from_millis(2200);
 #[cfg(windows)]
@@ -71,8 +68,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         "Playback",
         &[
             ("Space / K", "Play or pause"),
-            ("Left / Right", "Seek 5 seconds"),
-            ("J / L", "Seek 10 seconds"),
+            ("Left / Right", "Seek (step in Settings)"),
             (". / ,", "Next / previous frame"),
             ("Home", "Back to start"),
         ],
@@ -93,7 +89,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("R / Shift R", "Rotate"),
             (OPEN_KEYS, "Open file"),
             ("?", "This panel"),
-            (SETTINGS_KEYS, "Theme and updates"),
+            (SETTINGS_KEYS, "Settings"),
         ],
     ),
     (
@@ -114,8 +110,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("k", TogglePlay, ctx),
         KeyBinding::new("left", SeekBack, ctx),
         KeyBinding::new("right", SeekForward, ctx),
-        KeyBinding::new("j", SeekBackLong, ctx),
-        KeyBinding::new("l", SeekForwardLong, ctx),
         KeyBinding::new("up", VolumeUp, ctx),
         KeyBinding::new("down", VolumeDown, ctx),
         KeyBinding::new("m", ToggleMute, ctx),
@@ -244,10 +238,12 @@ pub struct Player {
 
     speed_menu: bool,
     help: bool,
-    /// Theme and updates (shared with Still and Leaf, see [`crate::family`]).
+    /// Theme, updates and Reel's own settings (shared with Still and Leaf, see [`crate::family`]).
     settings: Entity<Settings>,
     settings_open: bool,
-    _settings_events: [Subscription; 2],
+    _settings_events: [Subscription; 3],
+    /// Reel's own settings, shown inside the Settings panel.
+    playback: Entity<Playback>,
     /// Clip marks; `Some` while the clip bar is shown.
     clip: Option<ClipRange>,
     export: Option<Export>,
@@ -276,6 +272,8 @@ pub struct Player {
 impl Player {
     pub fn new(initial: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let settings = cx.new(|cx| Settings::new(&crate::APP, cx));
+        let playback = cx.new(|_| Playback::load());
+        settings.update(cx, |s, cx| s.set_app_section(playback.clone().into(), cx));
         let settings_events = [
             cx.subscribe(&settings, |this, _, _: &Closed, cx| {
                 this.settings_open = false;
@@ -283,6 +281,8 @@ impl Player {
             }),
             // The title bar shows the update button.
             cx.observe(&settings, |_, _, cx| cx.notify()),
+            // Tooltips name the seek step.
+            cx.observe(&playback, |_, _, cx| cx.notify()),
         ];
         let (wake_tx, wake_rx) = flume::bounded::<()>(1);
         let engine = Engine::spawn(wake_tx);
@@ -334,6 +334,7 @@ impl Player {
             settings,
             settings_open: false,
             _settings_events: settings_events,
+            playback,
             clip: None,
             export: None,
             trim_confirm: None,
@@ -458,7 +459,9 @@ impl Player {
         if self.playing() {
             self.engine.send(Command::Pause);
             self.snap.paused = true;
-            self.show_flash("pause", cx);
+            // The pause badge stays up while paused (see `render_paused`): no flash on top of it.
+            self.flash = None;
+            self.flash_gen += 1;
             self.reveal_chrome(cx);
         } else {
             self.engine.send(Command::Play);
@@ -468,6 +471,12 @@ impl Player {
             self.schedule_hide(cx);
         }
         cx.notify();
+    }
+
+    /// Seeks one step (Settings > Playback) back (`-1.0`) or forward (`1.0`).
+    fn seek_step(&mut self, direction: f64, cx: &mut Context<Self>) {
+        let step = f64::from(self.playback.read(cx).seek);
+        self.seek_by(direction * step, cx);
     }
 
     fn seek_by(&mut self, delta: f64, cx: &mut Context<Self>) {
@@ -973,10 +982,8 @@ impl Render for Player {
             .when(hide_cursor, |d| d.cursor(CursorStyle::None))
             .on_action(cx.listener(|this, _: &Open, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle_play(cx)))
-            .on_action(cx.listener(|this, _: &SeekBack, _, cx| this.seek_by(-SEEK_SHORT, cx)))
-            .on_action(cx.listener(|this, _: &SeekForward, _, cx| this.seek_by(SEEK_SHORT, cx)))
-            .on_action(cx.listener(|this, _: &SeekBackLong, _, cx| this.seek_by(-SEEK_LONG, cx)))
-            .on_action(cx.listener(|this, _: &SeekForwardLong, _, cx| this.seek_by(SEEK_LONG, cx)))
+            .on_action(cx.listener(|this, _: &SeekBack, _, cx| this.seek_step(-1.0, cx)))
+            .on_action(cx.listener(|this, _: &SeekForward, _, cx| this.seek_step(1.0, cx)))
             .on_action(cx.listener(|this, _: &VolumeUp, _, cx| this.nudge_volume(VOLUME_STEP, cx)))
             .on_action(cx.listener(|this, _: &VolumeDown, _, cx| this.nudge_volume(-VOLUME_STEP, cx)))
             .on_action(cx.listener(|this, _: &ToggleMute, _, cx| this.toggle_mute(cx)))
@@ -1197,7 +1204,7 @@ impl Player {
                     .child(
                         icon_button("tb-settings", "settings", self.settings_open)
                             .occlude()
-                            .tooltip(tip("Theme and updates", Some(SETTINGS_KEYS)))
+                            .tooltip(tip("Settings", Some(SETTINGS_KEYS)))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
                     ),
             )
@@ -1290,6 +1297,9 @@ impl Player {
                 Status::Ready => d,
             })
             .when_some(self.flash, |d, icon| d.child(render_flash(icon, self.flash_gen)))
+            .when(self.ready() && self.snap.has_video && self.snap.paused && !self.snap.ended, |d| {
+                d.child(render_paused(self.flash_gen))
+            })
             .when_some(self.osd.clone(), |d, text| d.child(render_osd(text, self.osd_gen)))
             .when(fullscreen, |d| d.child(self.render_overlay(window, cx)))
             .when(self.help, |d| d.child(self.render_help(cx)))
@@ -1409,6 +1419,7 @@ impl Player {
         let ready = self.ready();
         let duration = self.snap.duration;
         let position = self.position();
+        let step = self.playback.read(cx).seek;
 
         let play_icon = if self.snap.ended {
             "replay"
@@ -1448,14 +1459,14 @@ impl Player {
                     .child(
                         icon_button("back", "back", false)
                             .when(!ready, |d| d.opacity(0.4))
-                            .tooltip(tip("Back 10 s", Some("J")))
-                            .on_click(cx.listener(|this, _, _, cx| this.seek_by(-SEEK_LONG, cx))),
+                            .tooltip(tip(format!("Back {step} s"), Some("Left")))
+                            .on_click(cx.listener(|this, _, _, cx| this.seek_step(-1.0, cx))),
                     )
                     .child(
                         icon_button("forward", "forward", false)
                             .when(!ready, |d| d.opacity(0.4))
-                            .tooltip(tip("Forward 10 s", Some("L")))
-                            .on_click(cx.listener(|this, _, _, cx| this.seek_by(SEEK_LONG, cx))),
+                            .tooltip(tip(format!("Forward {step} s"), Some("Right")))
+                            .on_click(cx.listener(|this, _, _, cx| this.seek_step(1.0, cx))),
                     )
                     .child(div().w(px(6.)))
                     .child(
@@ -1991,12 +2002,15 @@ impl Player {
             .flex()
             .items_center()
             .child(
-                // Oversized film outline as quiet texture, pushed off to the right.
+                // Oversized reel as quiet texture, pushed off to the right and centered vertically.
                 div()
                     .absolute()
+                    .top_0()
+                    .bottom_0()
                     .right(relative(0.08))
-                    .top(relative(0.18))
-                    .child(svg().path("icons/film.svg").size(px(240.)).text_color(theme::hover())),
+                    .flex()
+                    .items_center()
+                    .child(svg().path("icons/reel.svg").size(px(240.)).text_color(theme::hover())),
             )
             .child(
                 div()
@@ -2334,6 +2348,25 @@ fn render_osd(text: SharedString, generation: usize) -> impl IntoElement {
 }
 
 /// Brief play/pause glyph in the middle of the picture, like most players show on click.
+/// The pause badge in the middle of the picture, shown for as long as playback is paused.
+fn render_paused(generation: usize) -> impl IntoElement {
+    div().absolute().inset_0().flex().items_center().justify_center().child(
+        div()
+            .size(px(64.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(theme::scrim())
+            .child(svg().path("icons/pause.svg").size(px(28.)).text_color(theme::text()))
+            .with_animation(
+                ("paused", generation),
+                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                |el, t| el.opacity(t),
+            ),
+    )
+}
+
 fn render_flash(icon: &'static str, generation: usize) -> impl IntoElement {
     div().absolute().inset_0().flex().items_center().justify_center().child(
         div()
