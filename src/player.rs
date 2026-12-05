@@ -263,7 +263,10 @@ pub struct Player {
     source: Option<PathBuf>,
     snap: Snapshot,
     image: Option<Arc<RenderImage>>,
-    /// Frames replaced since the last render; removed from the GPU atlas on the next render.
+    /// Whether a render has drawn `image` since it came in.
+    image_painted: bool,
+    /// Frames replaced since the last render that were on screen; removed from
+    /// the GPU atlas on the next render. At most one (see [`Player::let_go`]).
     retired: Vec<Arc<RenderImage>>,
 
     rate: f64,
@@ -367,6 +370,7 @@ impl Player {
             source: None,
             snap: Snapshot::default(),
             image: None,
+            image_painted: false,
             retired: Vec::new(),
             rate: 1.0,
             volume,
@@ -423,15 +427,12 @@ impl Player {
         if let Some(frame) = frame {
             if let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.data) {
                 let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
-                if let Some(old) = self.image.replace(image) {
-                    self.retired.push(old);
-                }
+                self.let_go(cx);
+                self.image = Some(image);
             }
         }
         if !matches!(snap.status, Status::Ready) || !snap.has_video {
-            if let Some(old) = self.image.take() {
-                self.retired.push(old);
-            }
+            self.let_go(cx);
         }
         let finished_playing = !self.snap.ended && snap.ended;
         self.snap = snap;
@@ -439,6 +440,20 @@ impl Player {
             self.reveal_chrome(cx);
         }
         cx.notify();
+    }
+
+    /// Lets go of the frame on screen. One a render drew is freed from the
+    /// GPU atlas on the next render, once it is out of the scene. One no
+    /// render drew (frames arriving faster than renders, or while the window
+    /// is minimized and doesn't render) was never uploaded: it is freed at
+    /// once, so frames can't pile up waiting for a render.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        let Some(old) = self.image.take() else { return };
+        if std::mem::take(&mut self.image_painted) {
+            self.retired.push(old);
+        } else {
+            cx.drop_image(old, None);
+        }
     }
 
     fn ready(&self) -> bool {
@@ -464,9 +479,7 @@ impl Player {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned())
             .into();
-        if let Some(old) = self.image.take() {
-            self.retired.push(old);
-        }
+        self.let_go(cx);
         // A trim in progress would replace the file that was open when it started:
         // opening something else calls it off. A plain save carries on.
         if let Some(export) = &self.export
@@ -1220,6 +1233,7 @@ impl Render for Player {
         for image in self.retired.drain(..) {
             cx.drop_image(image, Some(window));
         }
+        self.image_painted = self.image.is_some();
 
         let fullscreen = window.is_fullscreen();
         if fullscreen != self.fullscreen {
