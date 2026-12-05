@@ -58,8 +58,8 @@ Material or similar: the house look relies on these rules.
   lines on whole or half pixels.
 - Play is an outlined triangle. Pause is two plain lines. Skip is two
   outlined triangles.
-- Large decorative icons (the 240 px film strip on the empty screen) get a
-  thinner stroke (0.5) so the lines stay hairlines at that size.
+- The large decorative icon on the empty screen is the reel mark at 240 px,
+  in a faint color and centered vertically.
 - Colors come from the element (`text_color`), never from the SVG.
 - The window caption buttons (minimize, maximize, close) are thinner still
   (1 px) and follow the platform's look.
@@ -153,7 +153,8 @@ only.
 ## Motion
 
 - Short and functional: 140 ms ease-out for on-screen messages, 560 ms for
-  the play/pause flash in the middle of the picture.
+  the play flash in the middle of the picture. Pausing fades a pause badge
+  in there (180 ms), and it stays until playback resumes.
 - Hover changes are instant (color only). No scaling, sliding or bouncing.
 - One indeterminate loading line along the top edge while a file opens.
 
