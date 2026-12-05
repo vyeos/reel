@@ -499,24 +499,25 @@ impl Player {
         cx.notify();
     }
 
+    /// Volume, mute and speed changes show on the control bar rather than in a
+    /// message over the picture: in full screen, bring the bar up to show them.
     fn nudge_volume(&mut self, delta: f64, cx: &mut Context<Self>) {
         let target = ((self.volume + delta) * 100.0).round() / 100.0;
         self.set_volume(target, cx);
-        self.show_osd(format!("Volume  {}%", (self.volume * 100.0).round()), cx);
+        self.reveal_chrome(cx);
     }
 
     fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         self.muted = !self.muted;
         self.engine.send(Command::SetMuted(self.muted));
-        let text = if self.muted { "Muted".to_string() } else { format!("Volume  {}%", (self.volume * 100.0).round()) };
-        self.show_osd(text, cx);
+        self.reveal_chrome(cx);
         cx.notify();
     }
 
     fn set_rate(&mut self, rate: f64, cx: &mut Context<Self>) {
         self.rate = rate;
         self.engine.send(Command::SetRate(rate));
-        self.show_osd(format!("Speed  {}", format_rate(rate)), cx);
+        self.reveal_chrome(cx);
         cx.notify();
     }
 
@@ -609,8 +610,8 @@ impl Player {
         range.set(end, at, duration);
         self.clip = Some(range);
         self.clip_note = None;
-        let which = if end { "end" } else { "start" };
-        self.show_osd(format!("Clip {which}  {}", format_precise(at.clamp(0.0, duration), duration)), cx);
+        // The clip bar shows the new mark.
+        self.reveal_chrome(cx);
         cx.notify();
     }
 
