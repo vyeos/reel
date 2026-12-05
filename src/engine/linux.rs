@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gstreamer as gst;
@@ -56,8 +56,9 @@ struct Backend {
     playbin: gst::Element,
     capsfilter: gst::Element,
     bus: gst::Bus,
-    /// Newest sample, kept so rotation can be redrawn while paused.
-    last_sample: Arc<Mutex<Option<gst::Sample>>>,
+    /// Read by the appsink callbacks for each frame. No sample is kept once
+    /// it is copied out: a rotation while paused re-seeks in place instead
+    /// (see [`Backend::redraw`]), which saves holding a frame all the time.
     rotation: Arc<AtomicU16>,
     loaded: bool,
     /// A seek or state change is in flight (until the next ASYNC_DONE).
@@ -81,21 +82,18 @@ impl Backend {
         let capsfilter = make("capsfilter")?;
         capsfilter.set_property("caps", bgra_caps(None));
 
-        let last_sample = Arc::new(Mutex::new(None::<gst::Sample>));
         let rotation = Arc::new(AtomicU16::new(0));
         let appsink = gst_app::AppSink::builder().max_buffers(1).drop(true).sync(true).build();
         {
             let deliver = {
                 let shared = shared.clone();
                 let wake = wake.clone();
-                let last_sample = last_sample.clone();
                 let rotation = rotation.clone();
                 move |sample: gst::Sample| {
                     if let Some(frame) = frame_from_sample(&sample, rotation.load(Ordering::Relaxed)) {
                         *shared.frame.lock().unwrap() = Some(frame);
                         let _ = wake.try_send(());
                     }
-                    *last_sample.lock().unwrap() = Some(sample);
                 }
             };
             let on_preroll = deliver.clone();
@@ -136,7 +134,6 @@ impl Backend {
             playbin,
             capsfilter,
             bus,
-            last_sample,
             rotation,
             loaded: false,
             busy: false,
@@ -233,7 +230,6 @@ impl Backend {
         self.pending_seek = None;
         self.scaled_to = (0, 0);
         self.capsfilter.set_property("caps", bgra_caps(None));
-        *self.last_sample.lock().unwrap() = None;
         *self.shared.frame.lock().unwrap() = None;
         self.snapshot = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
         self.publish(true);
@@ -344,12 +340,12 @@ impl Backend {
         }
     }
 
-    fn redraw(&self) {
-        let rotation = self.rotation.load(Ordering::Relaxed);
-        let frame = self.last_sample.lock().unwrap().as_ref().and_then(|s| frame_from_sample(s, rotation));
-        if let Some(frame) = frame {
-            *self.shared.frame.lock().unwrap() = Some(frame);
-            let _ = self.wake.try_send(());
+    /// Shows the frame on screen at a new rotation. Playing, the next frame
+    /// is copied out at it anyway. Paused, re-seek in place: the pipeline
+    /// prerolls the same frame again, and the preroll callback copies it out.
+    fn redraw(&mut self) {
+        if self.snapshot.paused && self.pending_seek.is_none() {
+            self.pending_seek = Some((self.position(), false));
         }
     }
 
