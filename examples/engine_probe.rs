@@ -40,7 +40,8 @@ fn main() {
 
     let f = wait_frame("first frame", &|_| true);
     let s = engine.shared.state.lock().unwrap().clone();
-    println!("status={:?} duration={:.2}s video={:?} frame={}x{}", s.status, s.duration, s.video_size, f.width, f.height);
+    println!("status={:?} duration={:.2}s video={:?} fps={:.3} frame={}x{}", s.status, s.duration, s.video_size, s.frame_rate, f.width, f.height);
+    assert!((s.frame_rate - 30.0).abs() < 0.01, "frame rate {}", s.frame_rate);
     assert_eq!(s.status, Status::Ready);
     assert_eq!((f.width, f.height), (1280, 720));
     assert!(marker_at(&f, &[(20, 20), (80, 40), (140, 70)]), "top-left marker should be orange");

@@ -50,6 +50,8 @@ pub struct Snapshot {
     pub has_audio: bool,
     /// Display size of the video (pixel aspect ratio applied), before rotation.
     pub video_size: (u32, u32),
+    /// Frames per second of the picture; 0 when unknown (or there is no picture).
+    pub frame_rate: f64,
 }
 
 #[derive(Debug)]

@@ -20,6 +20,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SA
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIOutput};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Variant::VT_UI8;
 use windows::core::{BSTR, Interface, implement};
 
 use super::{Command, Frame, Msg, Shared, Snapshot, Status, copy_rotated, output_size, publish_error};
@@ -331,11 +332,13 @@ impl Backend {
                     self.snapshot.has_video = self.engine.HasVideo().as_bool();
                     self.snapshot.has_audio = self.engine.HasAudio().as_bool();
                     self.snapshot.video_size = self.display_size().unwrap_or((0, 0));
+                    self.snapshot.frame_rate = self.frame_rate().unwrap_or(0.0);
                     let _ = self.engine.Play();
                     self.redraw = true;
                 }
                 MF_MEDIA_ENGINE_EVENT_FORMATCHANGE => {
                     self.snapshot.video_size = self.display_size().unwrap_or((0, 0));
+                    self.snapshot.frame_rate = self.frame_rate().unwrap_or(self.snapshot.frame_rate);
                     self.redraw = true;
                 }
                 MF_MEDIA_ENGINE_EVENT_SEEKED
@@ -380,6 +383,23 @@ impl Backend {
             }
         }
         Some((w, h))
+    }
+
+    /// The picture's frame rate, read from the first stream that has one.
+    fn frame_rate(&self) -> Option<f64> {
+        unsafe {
+            let streams = self.engine.GetNumberOfStreams().ok()?;
+            (0..streams).find_map(|stream| {
+                let value = self.engine.GetStreamAttribute(stream, &MF_MT_FRAME_RATE).ok()?;
+                let inner = &value.Anonymous.Anonymous;
+                if inner.vt != VT_UI8 {
+                    return None;
+                }
+                let packed = inner.Anonymous.uhVal;
+                let (num, den) = ((packed >> 32) as u32, packed as u32);
+                (num > 0 && den > 0).then(|| num as f64 / den as f64)
+            })
+        }
     }
 
     /// Runs once per wakeup: applies a pending seek, pulls a new frame if one is

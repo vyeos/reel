@@ -398,6 +398,11 @@ impl Player {
         self.scrub.unwrap_or(self.snap.position)
     }
 
+    /// A time in the open file, to the frame (see [`format_exact`]).
+    fn exact(&self, seconds: f64) -> String {
+        format_exact(seconds, self.snap.duration, self.snap.frame_rate)
+    }
+
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.title = path
             .file_name()
@@ -653,8 +658,7 @@ impl Player {
             return;
         }
 
-        let duration = self.snap.duration;
-        let span = format!("{} to {}", format_precise(range.start, duration), format_precise(range.end, duration));
+        let span = format!("{} to {}", self.exact(range.start), self.exact(range.end));
         let turned = if has_video && self.rotation != 0 {
             format!(" The picture is saved turned {}°, as shown.", self.rotation)
         } else {
@@ -1019,7 +1023,8 @@ impl Render for Player {
                 if this.ready() {
                     this.engine.send(Command::Pause);
                     this.snap.paused = true;
-                    this.seek_by(-1.0 / 30.0, cx);
+                    let fps = if this.snap.frame_rate > 0.0 { this.snap.frame_rate } else { 30.0 };
+                    this.seek_by(-1.0 / fps, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &Restart, _, cx| {
@@ -1505,9 +1510,9 @@ impl Player {
                             .gap(px(6.))
                             .font_family(MONO_FONT)
                             .text_size(px(12.))
-                            .child(div().text_color(theme::text()).child(format_time(position, duration)))
+                            .child(div().text_color(theme::text()).child(self.exact(position)))
                             .child(div().text_color(theme::text_faint()).child("/"))
-                            .child(div().text_color(theme::text_faint()).child(format_time(duration, duration))),
+                            .child(div().text_color(theme::text_faint()).child(self.exact(duration))),
                     )
                     .child(div().flex_1())
                     .when(clip::SUPPORTED, |d| {
@@ -1683,7 +1688,7 @@ impl Player {
     /// The row above the seek bar while clipping: the marks, the clip's length,
     /// and saving or trimming (or how that went).
     fn render_clip_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let duration = self.snap.duration;
+        let (duration, fps) = (self.snap.duration, self.snap.frame_rate);
         let range = self.clip;
         let can_export = self.exportable().is_some();
 
@@ -1710,7 +1715,7 @@ impl Player {
                         .font_family(MONO_FONT)
                         .text_size(px(12.))
                         .text_color(theme::text())
-                        .child(at.map(|t| format_precise(t, duration)).unwrap_or_else(|| "–".into())),
+                        .child(at.map(|t| format_exact(t, duration, fps)).unwrap_or_else(|| "–".into())),
                 )
         };
 
@@ -1847,7 +1852,7 @@ impl Player {
                                 .font_family(MONO_FONT)
                                 .text_size(px(12.))
                                 .text_color(if r.valid() { theme::text() } else { theme::accent() })
-                                .child(format_precise(r.len().max(0.0), duration)),
+                                .child(self.exact(r.len().max(0.0))),
                         ),
                 )
             })
@@ -2470,6 +2475,22 @@ fn format_precise(seconds: f64, reference: f64) -> String {
     format!("{}.{:02}", format_time((hundredths / 100) as f64, reference), hundredths % 100)
 }
 
+/// A time to the frame: `m:ss:ff` (`h:mm:ss:ff` past an hour), where `ff`
+/// counts frames into the second. Without a frame rate, hundredths (`m:ss.cc`).
+fn format_exact(seconds: f64, reference: f64, fps: f64) -> String {
+    if !(fps.is_finite() && fps > 0.0) {
+        return format_precise(seconds, reference);
+    }
+    let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+    // A position a hair before a frame's start (float error) counts as that frame.
+    let frame = (seconds * fps + 1e-4).floor();
+    let whole = (frame / fps + 1e-9).floor();
+    // The first frame that starts in this second; with 29.97 fps the seconds don't all start on whole frames.
+    let into = (frame - (whole * fps - 1e-6).ceil()).max(0.0) as u64;
+    let width = if fps > 100.0 { 3 } else { 2 };
+    format!("{}:{into:0width$}", format_time(whole, reference))
+}
+
 /// `m:ss`, or `h:mm:ss` when the reference duration is an hour or longer.
 fn format_time(seconds: f64, reference: f64) -> String {
     let total = if seconds.is_finite() { seconds.max(0.0) as u64 } else { 0 };
@@ -2484,7 +2505,19 @@ fn format_time(seconds: f64, reference: f64) -> String {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui exports its own `test` attribute, which would shadow the std one.
-    use super::{ClipRange, format_precise};
+    use super::{ClipRange, format_exact, format_precise};
+
+    #[test]
+    fn times_to_the_frame() {
+        assert_eq!(format_exact(12.2, 60.0, 25.0), "0:12:05");
+        assert_eq!(format_exact(0.04 * 3.0, 60.0, 25.0), "0:00:03", "float error doesn't drop a frame");
+        assert_eq!(format_exact(3725.5, 4000.0, 30.0), "1:02:05:15");
+        // 29.97: frame 29 is the last of second 0, frame 30 the first of second 1.
+        let ntsc = 30000.0 / 1001.0;
+        assert_eq!(format_exact(29.0 / ntsc, 60.0, ntsc), "0:00:29");
+        assert_eq!(format_exact(30.0 / ntsc, 60.0, ntsc), "0:01:00");
+        assert_eq!(format_exact(1.5, 60.0, 0.0), "0:01.50", "no frame rate: hundredths");
+    }
 
     #[test]
     fn precise_times() {

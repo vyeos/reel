@@ -300,6 +300,7 @@ impl Backend {
         self.snapshot.has_video = self.playbin.property::<i32>("n-video") > 0;
         self.snapshot.has_audio = self.playbin.property::<i32>("n-audio") > 0;
         self.snapshot.video_size = self.display_size().unwrap_or((0, 0));
+        self.snapshot.frame_rate = self.frame_rate().unwrap_or(0.0);
         self.update_scale();
         let _ = self.playbin.set_state(gst::State::Playing);
         self.snapshot.paused = false;
@@ -314,6 +315,14 @@ impl Backend {
         let par = info.par();
         let (n, d) = (par.numer().max(1) as f64, par.denom().max(1) as f64);
         (w > 0 && h > 0).then(|| (((w as f64 * n / d).round() as u32).max(2), h))
+    }
+
+    /// Frame rate of the current video stream (0/1 in the caps means variable: `None`).
+    fn frame_rate(&self) -> Option<f64> {
+        let pad = self.playbin.emit_by_name::<Option<gst::Pad>>("get-video-pad", &[&0i32])?;
+        let info = gst_video::VideoInfo::from_caps(&pad.current_caps()?).ok()?;
+        let fps = info.fps();
+        (fps.numer() > 0 && fps.denom() > 0).then(|| fps.numer() as f64 / fps.denom() as f64)
     }
 
     /// Points the scaler at the size the video is shown at.
