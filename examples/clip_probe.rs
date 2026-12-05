@@ -104,15 +104,18 @@ fn main() {
         println!("ok  turned {rotation}°: the file asks players for {shown}° clockwise");
         assert_eq!(shown, rotation, "the clip should play turned {rotation}° clockwise");
     }
-    // A file that is already turned keeps its turn, and Reel's adds to it.
+    // A file that is already turned is read upright (the reader turns it), so the
+    // clip stores upright frames and asks players only for Reel's turn: 90° in
+    // the file and 180° in Reel still play as 270°.
     let dest = dir.join("turned-twice.mp4");
     let request =
         clip::Request { source: dir.join("turned-90.mp4"), dest: dest.clone(), start: 0.0, end: 0.5, rotation: 180 };
     let clip::Outcome::Done = clip::run(&request, &AtomicU32::new(0), &AtomicBool::new(false)) else {
         panic!("turned export failed")
     };
-    assert_eq!(display_rotation(&dest), 270, "90° in the file and 180° in Reel make 270°");
-    println!("ok  a file's own turn and Reel's add up");
+    assert_eq!(stored_size(&dest), (720, 1280), "the frames are stored upright, not squeezed into 1280×720");
+    assert_eq!(display_rotation(&dest), 180, "only Reel's turn is left for players");
+    println!("ok  a file's own turn is baked in upright, and Reel's is added on top");
 
     std::fs::remove_dir_all(&dir).unwrap();
     println!("all checks passed");
@@ -229,6 +232,16 @@ fn check(path: &Path, start: f64, end: f64) {
 }
 
 /// The clockwise turn the video track's `tkhd` matrix asks players for, in degrees.
+/// The coded size of the first video stream.
+fn stored_size(path: &Path) -> (u32, u32) {
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).unwrap();
+        let native = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0).unwrap();
+        let size = native.GetUINT64(&MF_MT_FRAME_SIZE).unwrap();
+        ((size >> 32) as u32, size as u32)
+    }
+}
+
 fn display_rotation(path: &Path) -> u16 {
     let bytes = std::fs::read(path).unwrap();
     let be32 = |i: usize| i32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());

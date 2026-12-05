@@ -257,6 +257,13 @@ unsafe fn add_video(
             .unwrap_or(pack(1, 1));
         let progressive = MFVideoInterlace_Progressive.0 as u32;
 
+        // Phone videos are often stored sideways with a rotation flag. The reader's
+        // video processor turns their frames upright itself, like a player would, so
+        // a sideways file must be asked for at its upright size (or it is squeezed
+        // into the stored size, letterboxed); the clip then needs no flag of its own.
+        let own = native.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0) % 360;
+        let (w, h) = if own % 180 == 90 { (h, w) } else { (w, h) };
+
         // Ask for the coded size, so a 1080p stream stored as 1088 rows is cropped
         // rather than encoded with its padding. If the reader can't, take what it gives.
         let wanted = MFCreateMediaType()?;
@@ -295,12 +302,11 @@ unsafe fn add_video(
         output.SetUINT64(&MF_MT_FRAME_RATE, pack(num, den))?;
         output.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, aspect)?;
         output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
-        // Phone videos are often stored sideways with a rotation flag: keep it, and
-        // add the turn picked in Reel on top.
-        let own = native.GetUINT32(&MF_MT_VIDEO_ROTATION).unwrap_or(0);
-        let rotation = combined_rotation(own, rotation);
-        if rotation != 0 || own != 0 {
-            output.SetUINT32(&MF_MT_VIDEO_ROTATION, rotation)?;
+        // The frames are upright (see above): only the turn picked in Reel is left
+        // to ask of players. The MP4 sink writes it as a clockwise turn (checked by
+        // `examples/clip_probe.rs`).
+        if rotation % 360 != 0 {
+            output.SetUINT32(&MF_MT_VIDEO_ROTATION, u32::from(rotation % 360))?;
         }
 
         // No B-frames: they push the first frame back by one (the MP4 gets no edit
@@ -312,13 +318,6 @@ unsafe fn add_video(
         writer.SetInputMediaType(stream, &input, &encoding)?;
         Ok((stream, (HNS * den as f64 / num as f64).round() as i64))
     }
-}
-
-/// A file's own rotation turned a further `clockwise` degrees. The MP4 sink
-/// writes `MF_MT_VIDEO_ROTATION` as a clockwise turn for players to apply
-/// (checked by `examples/clip_probe.rs`), so the two add up.
-fn combined_rotation(own: u32, clockwise: u16) -> u32 {
-    (own + u32::from(clockwise)) % 360
 }
 
 /// Layout of the decoded sound.
