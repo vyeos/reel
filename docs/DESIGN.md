@@ -114,6 +114,11 @@ only.
   Code never names a color itself: it calls `theme::*`, which reads the
   theme in use, so a new color goes in `Palette` (or is worked out in
   `Look::new`) for every app at once.
+- Reel adds its own **Playback** section between Theme and Updates
+  (`src/prefs.rs`, handed to the panel with `Settings::set_app_section`): the
+  seek step for Left / Right and the back and forward buttons, as a row of
+  segments (5, 10, 15 or 30 s, default 5). It is drawn with the panel's own
+  `section`, `label` and `segment`, so it matches the shared sections.
 
 ## Shape and spacing
 
