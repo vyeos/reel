@@ -15,6 +15,8 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::crop::Region;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -69,6 +71,10 @@ pub enum Command {
     SetRotation(u16),
     /// Size in device pixels of the area the video is shown in.
     SetViewport(u32, u32),
+    /// Shows (and captures) only this part of the picture, or all of it. Frames
+    /// come out cropped, then rotated. Only the Windows backend acts on it (see
+    /// [`crate::crop::SUPPORTED`]).
+    SetCrop(Option<Region>),
     /// Sends back the frame on screen at the video's own size, turned the way it
     /// is shown. A backend that can't (only Windows can for now) drops the sender
     /// without answering, and the UI saves the frame it shows instead.

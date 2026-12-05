@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use gpui::{prelude::*, *};
 
 use crate::clip;
+use crate::crop::{self, Aspect, Handle, Rect, Region};
 use crate::engine::{Command, CommandSender, Engine, Snapshot, Status};
 use crate::family::{
     self,
@@ -45,6 +46,10 @@ actions!(
         TrimFile,
         Confirm,
         SaveFrame,
+        ToggleCrop,
+        ApplyCrop,
+        CycleAspect,
+        SwapAspect,
     ]
 );
 
@@ -103,6 +108,14 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             (TRIM_KEYS, "Trim file to clip"),
         ],
     ),
+    (
+        "Crop",
+        &[
+            ("Shift C", "Crop the picture"),
+            ("A / X", "Aspect ratio / turn it"),
+            ("Enter / Esc", "Apply / cancel"),
+        ],
+    ),
 ];
 
 pub fn bind_keys(cx: &mut App) {
@@ -137,6 +150,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-t", TrimFile, ctx),
         KeyBinding::new("enter", Confirm, ctx),
         KeyBinding::new("shift-s", SaveFrame, ctx),
+        KeyBinding::new("shift-c", ToggleCrop, ctx),
+        // While cropping (the same keys as Still's crop).
+        KeyBinding::new("enter", ApplyCrop, Some("Crop")),
+        KeyBinding::new("a", CycleAspect, Some("Crop")),
+        KeyBinding::new("x", SwapAspect, Some("Crop")),
         KeyBinding::new("secondary-q", Quit, None),
         KeyBinding::new("secondary-w", Quit, None),
     ]);
@@ -205,6 +223,28 @@ struct TrimConfirm {
     target: PathBuf,
 }
 
+/// How far from a crop edge or corner (logical pixels) the pointer still grabs it.
+const HANDLE_REACH: f32 = 10.;
+/// Space around the picture in crop mode, so handles at its edges stay reachable.
+const CROP_INSET: f32 = 28.;
+
+/// Crop mode: the rectangle being drawn over the whole picture (in video
+/// pixels, as shown) and how it is held.
+#[derive(Clone, Copy)]
+struct CropEdit {
+    rect: Rect,
+    aspect: Aspect,
+    portrait: bool,
+}
+
+#[derive(Clone, Copy)]
+enum CropDrag {
+    /// Moving the rectangle or one of its edges or corners.
+    Resize { handle: Handle, start: Rect, from: Point<Pixels> },
+    /// Drawing a new rectangle from a corner, in video pixels.
+    New { anchor: (f32, f32) },
+}
+
 /// What the clip bar says after an export.
 enum ClipNote {
     Saved(PathBuf),
@@ -253,6 +293,13 @@ pub struct Player {
     /// A trim has been written and is waiting to replace the original.
     replacing: bool,
     clip_note: Option<ClipNote>,
+    /// The applied crop, kept on the picture's own orientation (see [`Region`]).
+    crop: Option<Region>,
+    crop_edit: Option<CropEdit>,
+    crop_drag: Option<CropDrag>,
+    crop_hover: Option<Handle>,
+    /// Where the picture was painted last, for pointer math in crop mode.
+    picture: Rc<Cell<Bounds<Pixels>>>,
     osd: Option<SharedString>,
     osd_gen: usize,
     osd_task: Option<Task<()>>,
@@ -342,6 +389,11 @@ impl Player {
             trim_confirm: None,
             replacing: false,
             clip_note: None,
+            crop: None,
+            crop_edit: None,
+            crop_drag: None,
+            crop_hover: None,
+            picture: Rc::default(),
             osd: None,
             osd_gen: 0,
             osd_task: None,
@@ -432,7 +484,11 @@ impl Player {
         self.help = false;
         self.speed_menu = false;
         self.rotation = 0;
+        self.crop = None;
+        self.crop_edit = None;
+        self.crop_drag = None;
         self.engine.send(Command::SetRotation(0));
+        self.engine.send(Command::SetCrop(None));
         self.engine.send(Command::SetRate(self.rate));
         self.engine.send(Command::Open(path));
         cx.notify();
@@ -539,7 +595,14 @@ impl Player {
     }
 
     fn rotate(&mut self, degrees: u16, cx: &mut Context<Self>) {
+        // A crop being drawn turns with the picture.
+        let editing = self.crop_edit.map(|e| (e, Region::from_shown(e.rect, self.shown_bounds(), self.rotation)));
         self.rotation = (self.rotation + degrees) % 360;
+        if let Some((mut edit, region)) = editing {
+            edit.rect = region.to_shown(self.shown_bounds(), self.rotation);
+            edit.portrait ^= degrees % 180 == 90;
+            self.crop_edit = Some(edit);
+        }
         self.engine.send(Command::SetRotation(self.rotation));
         self.show_osd(format!("Rotation  {}°", self.rotation), cx);
         cx.notify();
@@ -559,6 +622,8 @@ impl Player {
             self.settings_open = false;
         } else if self.speed_menu {
             self.speed_menu = false;
+        } else if self.crop_edit.is_some() {
+            self.cancel_crop(cx);
         } else if self.trim_confirm.is_some() {
             self.trim_confirm = None;
         } else if self.export.is_some() {
@@ -625,14 +690,16 @@ impl Player {
 
     /// The marks, when they make a clip that can be exported right now.
     fn exportable(&self) -> Option<ClipRange> {
-        self.clip.filter(|r| r.valid() && self.clip_available() && !self.busy())
+        // Not while a crop is being drawn: apply or cancel it first.
+        self.clip.filter(|r| r.valid() && self.clip_available() && !self.busy() && self.crop_edit.is_none())
     }
 
     fn save_clip(&mut self, cx: &mut Context<Self>) {
         let (Some(range), Some(source)) = (self.exportable(), self.source.clone()) else { return };
         let has_video = self.snap.has_video;
-        // The clip is saved turned the way it is shown.
+        // The clip is saved turned and cropped the way it is shown.
         let rotation = self.rotation;
+        let crop = self.crop;
         let suggested = clip::suggested_path(&source, has_video);
         let dir = suggested.parent().map(Path::to_path_buf).unwrap_or_default();
         let name = suggested.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -640,7 +707,7 @@ impl Player {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = answer.await else { return };
             let dest = clip::with_clip_extension(path, has_video);
-            let request = clip::Request { source, dest, start: range.start, end: range.end, rotation };
+            let request = clip::Request { source, dest, start: range.start, end: range.end, rotation, crop };
             this.update(cx, |player, cx| player.start_export(request, ExportKind::Save, cx)).ok();
         })
         .detach();
@@ -686,6 +753,7 @@ impl Player {
                 start: range.start,
                 end: range.end,
                 rotation: self.rotation,
+                crop: self.crop,
             },
             original: source,
             target,
@@ -793,6 +861,141 @@ impl Player {
         })
         .detach();
         cx.notify();
+    }
+
+    // ----- crop ------------------------------------------------------------
+
+    fn crop_available(&self) -> bool {
+        crop::SUPPORTED && self.ready() && self.snap.has_video && self.snap.video_size.0 > 0
+    }
+
+    /// The whole picture as shown (turned, not cropped), in video pixels.
+    fn shown_bounds(&self) -> (f32, f32) {
+        let (w, h) = (self.snap.video_size.0.max(1) as f32, self.snap.video_size.1.max(1) as f32);
+        if self.rotation % 180 == 90 { (h, w) } else { (w, h) }
+    }
+
+    /// Crop mode, as in Still: the whole picture shows with the crop drawn over
+    /// it, to move, resize or draw anew. Playback carries on underneath.
+    fn toggle_crop(&mut self, cx: &mut Context<Self>) {
+        if self.crop_edit.is_some() {
+            return self.cancel_crop(cx);
+        }
+        if !self.crop_available() || self.trim_confirm.is_some() {
+            return;
+        }
+        let bounds = self.shown_bounds();
+        let rect = self.crop.map_or(Rect::full(bounds), |r| r.to_shown(bounds, self.rotation));
+        self.crop_edit = Some(CropEdit { rect, aspect: Aspect::Free, portrait: bounds.1 > bounds.0 });
+        self.crop_drag = None;
+        self.crop_hover = None;
+        self.help = false;
+        self.speed_menu = false;
+        self.engine.send(Command::SetCrop(None));
+        self.reveal_chrome(cx);
+        cx.notify();
+    }
+
+    /// Leaves crop mode, keeping the crop there was before.
+    fn cancel_crop(&mut self, cx: &mut Context<Self>) {
+        if self.crop_edit.take().is_some() {
+            self.crop_drag = None;
+            self.engine.send(Command::SetCrop(self.crop));
+            cx.notify();
+        }
+    }
+
+    fn apply_crop(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.crop_edit.take() else { return };
+        self.crop_drag = None;
+        let region = Region::from_shown(edit.rect, self.shown_bounds(), self.rotation);
+        self.crop = (!region.is_full()).then_some(region);
+        self.engine.send(Command::SetCrop(self.crop));
+        cx.notify();
+    }
+
+    /// Back to the whole picture, free of any aspect ratio.
+    fn reset_crop(&mut self, cx: &mut Context<Self>) {
+        let bounds = self.shown_bounds();
+        if let Some(edit) = self.crop_edit.as_mut() {
+            edit.rect = Rect::full(bounds);
+            edit.aspect = Aspect::Free;
+            cx.notify();
+        }
+    }
+
+    fn set_aspect(&mut self, aspect: Aspect, portrait: bool, cx: &mut Context<Self>) {
+        let bounds = self.shown_bounds();
+        let Some(edit) = self.crop_edit.as_mut() else { return };
+        edit.aspect = aspect;
+        edit.portrait = portrait;
+        if let Some(ratio) = aspect.ratio(portrait, bounds) {
+            edit.rect = crop::fit(ratio, edit.rect, bounds);
+        }
+        cx.notify();
+    }
+
+    fn cycle_aspect(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.crop_edit {
+            self.set_aspect(edit.aspect.next(), edit.portrait, cx);
+        }
+    }
+
+    fn swap_aspect(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.crop_edit.filter(|e| !matches!(e.aspect, Aspect::Free | Aspect::Square)) {
+            self.set_aspect(edit.aspect, !edit.portrait, cx);
+        }
+    }
+
+    /// A press on the picture in crop mode grabs the crop (or an edge or corner
+    /// of it), or starts a new one. A double click inside applies it.
+    fn crop_press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let Some(edit) = self.crop_edit else { return };
+        let (picture, bounds) = (self.picture.get(), self.shown_bounds());
+        let handle = crop::hit(crop_to_screen(edit.rect, picture, bounds), to_f32(event.position), HANDLE_REACH);
+        if event.click_count == 2 && handle == Some(Handle::Move) {
+            return self.apply_crop(cx);
+        }
+        self.crop_drag = Some(match handle {
+            Some(handle) => CropDrag::Resize { handle, start: edit.rect, from: event.position },
+            None => CropDrag::New { anchor: screen_to_image(event.position, picture, bounds) },
+        });
+        cx.notify();
+    }
+
+    fn crop_pointer(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(edit) = self.crop_edit else { return };
+        let (picture, bounds) = (self.picture.get(), self.shown_bounds());
+        let ratio = edit.aspect.ratio(edit.portrait, bounds);
+        // Video pixels per screen pixel.
+        let per_px = bounds.0 / f32::from(picture.size.width).max(1.);
+        let rect = match self.crop_drag {
+            Some(CropDrag::Resize { handle, start, from }) => {
+                let delta = position - from;
+                crop::drag(start, handle, (f32::from(delta.x) * per_px, f32::from(delta.y) * per_px), ratio, bounds)
+            }
+            Some(CropDrag::New { anchor }) => {
+                let to = screen_to_image(position, picture, bounds);
+                // Ignore the first pixels of travel so a click doesn't collapse the crop.
+                let reach = 4. * per_px;
+                if (to.0 - anchor.0).abs() < reach && (to.1 - anchor.1).abs() < reach {
+                    return;
+                }
+                crop::from_corners(anchor, to, ratio, bounds)
+            }
+            None => {
+                let hover = crop::hit(crop_to_screen(edit.rect, picture, bounds), to_f32(position), HANDLE_REACH);
+                if hover != self.crop_hover {
+                    self.crop_hover = hover;
+                    cx.notify();
+                }
+                return;
+            }
+        };
+        if rect != edit.rect {
+            self.crop_edit = Some(CropEdit { rect, ..edit });
+            cx.notify();
+        }
     }
 
     // ----- frames ----------------------------------------------------------
@@ -905,6 +1108,7 @@ impl Player {
                     && !player.speed_menu
                     && !player.help
                     && !player.settings_open
+                    && player.crop_edit.is_none()
                     && player.drag.is_none();
                 if idle && player.chrome_visible {
                     player.chrome_visible = false;
@@ -999,6 +1203,9 @@ impl Player {
         if self.drag.is_some() {
             self.update_drag(event.position.x, cx);
         }
+        if self.crop_edit.is_some() {
+            self.crop_pointer(event.position, cx);
+        }
         if self.fullscreen && (!self.chrome_visible || self.last_poke.elapsed() > Duration::from_millis(250)) {
             self.reveal_chrome(cx);
         }
@@ -1065,6 +1272,10 @@ impl Render for Player {
             .on_action(cx.listener(|this, _: &TrimFile, _, cx| this.trim_file(cx)))
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm_trim(cx)))
             .on_action(cx.listener(|this, _: &SaveFrame, _, cx| this.save_frame(cx)))
+            .on_action(cx.listener(|this, _: &ToggleCrop, _, cx| this.toggle_crop(cx)))
+            .on_action(cx.listener(|this, _: &ApplyCrop, _, cx| this.apply_crop(cx)))
+            .on_action(cx.listener(|this, _: &CycleAspect, _, cx| this.cycle_aspect(cx)))
+            .on_action(cx.listener(|this, _: &SwapAspect, _, cx| this.swap_aspect(cx)))
             .on_action(cx.listener(|this, _: &FrameStep, _, cx| {
                 if this.ready() {
                     this.engine.send(Command::FrameStep);
@@ -1117,6 +1328,9 @@ impl Render for Player {
                                         if player.drag.is_some() {
                                             player.end_drag(cx)
                                         }
+                                        if player.crop_drag.take().is_some() {
+                                            cx.notify();
+                                        }
                                     })
                                     .ok();
                             }
@@ -1146,7 +1360,15 @@ impl Player {
         let meta = (self.ready()).then(|| {
             let mut parts = Vec::new();
             if self.snap.has_video && self.snap.video_size.0 > 0 {
-                parts.push(format!("{}×{}", self.snap.video_size.0, self.snap.video_size.1));
+                let (w, h) = self.snap.video_size;
+                parts.push(match self.crop {
+                    Some(c) => format!(
+                        "{}×{} cropped",
+                        (w as f32 * (c.right - c.left)).round(),
+                        (h as f32 * (c.bottom - c.top)).round()
+                    ),
+                    None => format!("{w}×{h}"),
+                });
             } else if self.snap.has_audio {
                 parts.push("Audio".to_string());
             }
@@ -1296,9 +1518,19 @@ impl Player {
         let viewport = self.viewport.clone();
         let image = self.image.clone();
         let fullscreen = self.fullscreen;
+        let picture = self.picture.clone();
+        let editing = self.crop_edit.map(|e| (e.rect, self.shown_bounds()));
+        let cursor = match (self.crop_drag, self.crop_edit) {
+            (Some(CropDrag::Resize { handle: Handle::Move, .. }), _) => CursorStyle::ClosedHand,
+            (Some(CropDrag::Resize { handle, .. }), _) => handle_cursor(handle),
+            (Some(CropDrag::New { .. }), _) => CursorStyle::Crosshair,
+            (None, Some(_)) => self.crop_hover.map_or(CursorStyle::Crosshair, handle_cursor),
+            (None, None) => CursorStyle::Arrow,
+        };
 
         div()
             .id("stage")
+            .when(editing.is_some(), |d| d.key_context("Crop").cursor(cursor))
             // Focus lives on the stage, not the window root: GPUI marks mouse-downs inside a
             // focusable element as handled, which on Windows would swallow the title bar's
             // non-client press and stop the OS from dragging the window.
@@ -1311,10 +1543,19 @@ impl Player {
             .border_2()
             .border_color(gpui::transparent_black())
             .drag_over::<ExternalPaths>(|style, _, _, _| style.border_color(theme::accent()).bg(theme::accent_subtle()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    if this.crop_edit.is_some() {
+                        this.crop_press(event, cx);
+                    }
+                }),
+            )
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                 // GPUI also "clicks" a focused element on Space/Enter key-up. Space
                 // already toggles playback through its binding; don't toggle twice.
-                if event.is_keyboard() || !this.ready() {
+                // In crop mode a click belongs to the crop.
+                if event.is_keyboard() || !this.ready() || this.crop_edit.is_some() {
                     return;
                 }
                 this.toggle_play(cx);
@@ -1347,8 +1588,14 @@ impl Player {
                     },
                     move |bounds, _, window, _| {
                         if let Some(image) = image {
-                            let rect = letterbox(bounds, image.size(0));
+                            // In crop mode the picture keeps clear of the edges, so the handles stay reachable.
+                            let area = if editing.is_some() { inset(bounds, CROP_INSET) } else { bounds };
+                            let rect = letterbox(area, image.size(0));
+                            picture.set(rect);
                             let _ = window.paint_image(rect, Corners::default(), image, 0, false);
+                            if let Some((crop, shown)) = editing {
+                                paint_crop(window, rect, crop_to_screen(crop, rect, shown));
+                            }
                         }
                     },
                 )
@@ -1363,7 +1610,7 @@ impl Player {
                 Status::Ready => d,
             })
             .when_some(self.flash, |d, icon| d.child(render_flash(icon, self.flash_gen)))
-            .when(self.ready() && self.snap.has_video && self.snap.paused && !self.snap.ended, |d| {
+            .when(self.ready() && self.snap.has_video && self.snap.paused && !self.snap.ended && editing.is_none(), |d| {
                 d.child(render_paused(self.flash_gen))
             })
             .when_some(self.osd.clone(), |d, text| d.child(render_osd(text, self.osd_gen)))
@@ -1502,15 +1749,18 @@ impl Player {
             "volume"
         };
 
-        // The clip bar brings its own height and divider, so the top padding
-        // (room above the seek bar) would only push its contents off centre.
-        let clipping = self.clip_bar_shown();
+        // The clip and crop bars bring their own height and divider, so the top padding
+        // (room above the seek bar) would only push their contents off centre. The crop
+        // bar stands in for the clip bar while a crop is drawn.
+        let cropping = self.crop_edit;
+        let clipping = self.clip_bar_shown() && cropping.is_none();
         div()
             .px(px(12.))
-            .pt(px(if clipping { 0. } else { 4. }))
+            .pt(px(if clipping || cropping.is_some() { 0. } else { 4. }))
             .pb(px(6.))
             .flex()
             .flex_col()
+            .when_some(cropping, |d, edit| d.child(self.render_crop_bar(edit, cx)))
             .when(clipping, |d| d.child(self.render_clip_bar(cx)))
             .child(self.render_seek_bar(cx))
             .child(
@@ -1574,6 +1824,14 @@ impl Player {
                             .tooltip(tip("Save frame as image", Some("Shift S")))
                             .on_click(cx.listener(|this, _, _, cx| this.save_frame(cx))),
                     )
+                    .when(crop::SUPPORTED, |d| {
+                        d.child(
+                            icon_button("crop", "crop", self.crop.is_some() || self.crop_edit.is_some())
+                                .when(!self.crop_available(), |d| d.opacity(0.4))
+                                .tooltip(tip(if self.crop.is_some() { "Cropped" } else { "Crop" }, Some("Shift C")))
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_crop(cx))),
+                        )
+                    })
                     .when(clip::SUPPORTED, |d| {
                         d.child(
                             icon_button("clip", "scissors", self.clip_bar_shown())
@@ -1744,6 +2002,65 @@ impl Player {
             })
     }
 
+    /// The row above the seek bar in crop mode, laid out like Still's crop bar:
+    /// aspect ratios, the crop's size, then Full frame, Cancel and Apply.
+    fn render_crop_bar(&mut self, edit: CropEdit, cx: &mut Context<Self>) -> impl IntoElement {
+        let flippable = !matches!(edit.aspect, Aspect::Free | Aspect::Square);
+        div()
+            .h(px(36.))
+            .mb(px(2.))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .border_b_1()
+            .border_color(theme::border())
+            .child(label("Crop").flex_none().mr(px(10.)).text_color(theme::accent()))
+            .children(Aspect::ALL.iter().map(|&aspect| {
+                chip(SharedString::from(format!("aspect-{aspect:?}")), aspect.label(edit.portrait), edit.aspect == aspect)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let portrait = this.crop_edit.is_some_and(|e| e.portrait);
+                        this.set_aspect(aspect, portrait, cx);
+                    }))
+            }))
+            .child(
+                icon_button("aspect-swap", "swap", false)
+                    .when(!flippable, |d| d.opacity(0.4).cursor_default())
+                    .tooltip(tip("Portrait / landscape", Some("X")))
+                    .on_click(cx.listener(|this, _, _, cx| this.swap_aspect(cx))),
+            )
+            .child(
+                div()
+                    .ml(px(10.))
+                    .flex_none()
+                    .font_family(MONO_FONT)
+                    .text_size(px(12.))
+                    .text_color(theme::text())
+                    .child(format!("{} × {}", edit.rect.w.round(), edit.rect.h.round())),
+            )
+            .child(div().flex_1().min_w(px(8.)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        small_button("crop-reset", "Full frame")
+                            .tooltip(tip("Keep the whole picture", None))
+                            .on_click(cx.listener(|this, _, _, cx| this.reset_crop(cx))),
+                    )
+                    .child(
+                        small_button("crop-cancel", "Cancel")
+                            .tooltip(tip("Leave the crop as it was", Some("Esc")))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_crop(cx))),
+                    )
+                    .child(
+                        accent_button("crop-apply", "check", "Apply", true)
+                            .tooltip(tip("Crop the picture to the frame", Some("Enter")))
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_crop(cx))),
+                    ),
+            )
+    }
+
     /// The row above the seek bar while clipping: the marks, the clip's length,
     /// and saving or trimming (or how that went).
     fn render_clip_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1862,26 +2179,9 @@ impl Player {
                         .on_click(cx.listener(|this, _, _, cx| this.trim_file(cx))),
                 )
                 .child(
-                    div()
-                        .id("clip-save")
-                        .flex_none()
-                        .h(px(26.))
-                        .px(px(10.))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .rounded(px(3.))
-                        .bg(theme::accent())
-                        .text_color(theme::on_accent())
-                        .font_weight(FontWeight::MEDIUM)
-                        .when(can_export, |d| {
-                            d.cursor_pointer().hover(|s| s.bg(theme::accent_hover())).active(|s| s.opacity(0.9))
-                        })
-                        .when(!can_export, |d| d.opacity(0.4))
+                    accent_button("clip-save", "scissors", "Save clip", can_export)
                         .tooltip(tip("Save the clip as a new file", Some(SAVE_KEYS)))
-                        .on_click(cx.listener(|this, _, _, cx| this.save_clip(cx)))
-                        .child(svg().path("icons/scissors.svg").size(px(14.)).text_color(theme::on_accent()))
-                        .child("Save clip"),
+                        .on_click(cx.listener(|this, _, _, cx| this.save_clip(cx))),
                 )
                 .into_any_element()
         };
@@ -2269,7 +2569,7 @@ impl Player {
                                 cx.notify();
                             }))),
                     )
-                    .children(SHORTCUTS.iter().filter(|(group, _)| clip::SUPPORTED || *group != "Clip").map(|(group, rows)| {
+                    .children(SHORTCUTS.iter().filter(|(group, _)| shortcut_group_shown(group)).map(|(group, rows)| {
                         div()
                             .px(px(16.))
                             .py(px(12.))
@@ -2395,6 +2695,137 @@ fn small_button(id: &'static str, label: &'static str) -> Stateful<Div> {
         .hover(|s| s.bg(theme::hover()))
         .active(|s| s.bg(theme::active()))
         .child(label)
+}
+
+/// Filled accent button sized for the control bar (26 px): the bar's main action.
+fn accent_button(id: &'static str, icon: &'static str, label: &'static str, enabled: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(26.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(3.))
+        .bg(theme::accent())
+        .text_color(theme::on_accent())
+        .font_weight(FontWeight::MEDIUM)
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(theme::accent_hover())).active(|s| s.opacity(0.9)))
+        .when(!enabled, |d| d.opacity(0.4))
+        .child(svg().path(format!("icons/{icon}.svg")).size(px(14.)).text_color(theme::on_accent()))
+        .child(label)
+}
+
+/// A compact toggle in a row of choices (crop aspect ratios), as in Still.
+fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(26.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded(px(2.))
+        .cursor_pointer()
+        .font_family(MONO_FONT)
+        .text_size(px(12.))
+        .text_color(if selected { theme::accent() } else { theme::text_muted() })
+        .when(selected, |d| d.bg(theme::accent_subtle()))
+        .when(!selected, |d| d.hover(|s| s.bg(theme::hover()).text_color(theme::text())))
+        .child(text.into())
+}
+
+/// The shortcuts panel leaves out what this build can't do.
+fn shortcut_group_shown(group: &str) -> bool {
+    match group {
+        "Clip" => clip::SUPPORTED,
+        "Crop" => crop::SUPPORTED,
+        _ => true,
+    }
+}
+
+fn handle_cursor(handle: Handle) -> CursorStyle {
+    match handle {
+        Handle::Move => CursorStyle::OpenHand,
+        Handle::N | Handle::S => CursorStyle::ResizeUpDown,
+        Handle::E | Handle::W => CursorStyle::ResizeLeftRight,
+        Handle::NW | Handle::SE => CursorStyle::ResizeUpLeftDownRight,
+        Handle::NE | Handle::SW => CursorStyle::ResizeUpRightDownLeft,
+    }
+}
+
+fn inset(bounds: Bounds<Pixels>, by: f32) -> Bounds<Pixels> {
+    let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let by = by.min(w / 4.).min(h / 4.).max(0.);
+    Bounds::new(bounds.origin + point(px(by), px(by)), size(px(w - 2. * by), px(h - 2. * by)))
+}
+
+fn to_f32(p: Point<Pixels>) -> (f32, f32) {
+    (f32::from(p.x), f32::from(p.y))
+}
+
+/// A crop rectangle in video pixels, placed over the picture's on-screen rect.
+fn crop_to_screen(rect: Rect, picture: Bounds<Pixels>, bounds: (f32, f32)) -> Rect {
+    let scale = f32::from(picture.size.width) / bounds.0.max(1.);
+    Rect::new(
+        f32::from(picture.origin.x) + rect.x * scale,
+        f32::from(picture.origin.y) + rect.y * scale,
+        rect.w * scale,
+        rect.h * scale,
+    )
+}
+
+/// A screen point in video pixels, clamped to the picture.
+fn screen_to_image(point: Point<Pixels>, picture: Bounds<Pixels>, bounds: (f32, f32)) -> (f32, f32) {
+    let scale = bounds.0 / f32::from(picture.size.width).max(1.);
+    let x = (f32::from(point.x - picture.origin.x) * scale).clamp(0., bounds.0);
+    let y = (f32::from(point.y - picture.origin.y) * scale).clamp(0., bounds.1);
+    (x, y)
+}
+
+/// The crop overlay, as in Still: the picture dimmed outside the crop, a hairline
+/// frame in the accent, rule-of-thirds guides, and square handles at corners and
+/// edge midpoints.
+fn paint_crop(window: &mut Window, picture: Bounds<Pixels>, crop: Rect) {
+    let b = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w.max(0.)), px(h.max(0.))));
+    let (ix, iy) = (f32::from(picture.origin.x), f32::from(picture.origin.y));
+    let (iw, ih) = (f32::from(picture.size.width), f32::from(picture.size.height));
+    let shade = theme::crop_shade();
+    window.paint_quad(fill(b(ix, iy, iw, crop.y - iy), shade));
+    window.paint_quad(fill(b(ix, crop.bottom(), iw, iy + ih - crop.bottom()), shade));
+    window.paint_quad(fill(b(ix, crop.y, crop.x - ix, crop.h), shade));
+    window.paint_quad(fill(b(crop.right(), crop.y, ix + iw - crop.right(), crop.h), shade));
+
+    let guide = theme::text().opacity(0.28);
+    for i in 1..3 {
+        let t = i as f32 / 3.;
+        window.paint_quad(fill(b(crop.x + crop.w * t, crop.y, 1., crop.h), guide));
+        window.paint_quad(fill(b(crop.x, crop.y + crop.h * t, crop.w, 1.), guide));
+    }
+    window.paint_quad(outline(b(crop.x, crop.y, crop.w, crop.h), theme::accent(), BorderStyle::Solid));
+
+    const HANDLE: f32 = 8.;
+    let (cx, cy) = crop.center();
+    for (x, y) in [
+        (crop.x, crop.y),
+        (cx, crop.y),
+        (crop.right(), crop.y),
+        (crop.x, cy),
+        (crop.right(), cy),
+        (crop.x, crop.bottom()),
+        (cx, crop.bottom()),
+        (crop.right(), crop.bottom()),
+    ] {
+        window.paint_quad(quad(
+            b(x - HANDLE / 2., y - HANDLE / 2., HANDLE, HANDLE),
+            px(0.),
+            theme::accent(),
+            px(1.),
+            theme::stage(),
+            BorderStyle::Solid,
+        ));
+    }
 }
 
 fn kbd(keys: &str) -> impl IntoElement {

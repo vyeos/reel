@@ -18,6 +18,7 @@ use windows::Win32::System::Variant::VT_I8;
 use windows::core::{GUID, HSTRING};
 
 use super::{Error, Request};
+use crate::crop::Region;
 
 /// Media Foundation time unit: 100 ns.
 const HNS: f64 = 10_000_000.0;
@@ -113,12 +114,13 @@ unsafe fn transcode(request: &Request, dest: &Path, hardware: bool, progress: &A
         let writer = MFCreateSinkWriterFromURL(&HSTRING::from(dest.as_os_str()), None, &attributes)?;
 
         let mut frame_duration = 333_333;
+        let mut cut = None;
         let mut video = match video {
             Some((index, native)) => {
                 reader.SetStreamSelection(index, true)?;
-                let (sink, duration) = add_video(&reader, &writer, index, &native, request.rotation)?;
-                frame_duration = duration;
-                Some(Track { source: index, sink, done: false })
+                let added = add_video(&reader, &writer, index, &native, request.rotation, request.crop)?;
+                (frame_duration, cut) = (added.frame_duration, added.cut);
+                Some(Track { source: index, sink: added.stream, done: false })
             }
             None => None,
         };
@@ -177,6 +179,10 @@ unsafe fn transcode(request: &Request, dest: &Path, hardware: bool, progress: &A
             }
             if let Some(sample) = sample.filter(|_| time < end) {
                 if is_video {
+                    let sample = match &cut {
+                        Some(cut) => crop_nv12(&sample, cut)?,
+                        None => sample,
+                    };
                     write_video(&writer, track.sink, &sample, time, frame_duration, start, end)?;
                 } else {
                     write_audio(&writer, track.sink, &sample, time, &pcm, start, end)?;
@@ -235,15 +241,35 @@ fn unpack(v: u64) -> (u32, u32) {
     ((v >> 32) as u32, v as u32)
 }
 
-/// Sets up the picture: decode to NV12 at the stream's size, encode H.264.
-/// Returns the writer's stream index and the length of one frame.
+/// The part of each decoded NV12 frame that is kept, in pixels of the frame as
+/// stored. All even, as NV12 needs.
+struct Cut {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    /// Size of the decoded frame.
+    from: (u32, u32),
+    /// Bytes from one row of the decoded frame to the next.
+    stride: u32,
+}
+
+struct AddedVideo {
+    stream: u32,
+    /// Length of one frame, in 100 ns units.
+    frame_duration: i64,
+    cut: Option<Cut>,
+}
+
+/// Sets up the picture: decode to NV12 at the stream's size, crop, encode H.264.
 unsafe fn add_video(
     reader: &IMFSourceReader,
     writer: &IMFSinkWriter,
     index: u32,
     native: &IMFMediaType,
     rotation: u16,
-) -> Result<(u32, i64), Error> {
+    crop: Option<Region>,
+) -> Result<AddedVideo, Error> {
     unsafe {
         let (w, h) = native.GetUINT64(&MF_MT_FRAME_SIZE).map(unpack).unwrap_or((0, 0));
         // NV12 and H.264 need even sizes.
@@ -280,11 +306,29 @@ unsafe fn add_video(
         let decoded = reader.GetCurrentMediaType(index)?;
         let (w, h) = unpack(decoded.GetUINT64(&MF_MT_FRAME_SIZE)?);
 
+        // The crop is drawn on the picture as it plays, which is how these frames
+        // come out (upright, see above).
+        let cut = crop.filter(|c| !c.is_full()).map(|c| {
+            let (x, y, cw, ch) = c.pixels((w, h));
+            let stride = decoded.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| (s as i32).unsigned_abs()).unwrap_or(w);
+            Cut { x, y, w: cw, h: ch, from: (w, h), stride: stride.max(w) }
+        });
+        let (w, h) = cut.as_ref().map_or((w, h), |c| (c.w, c.h));
+
         let input = MFCreateMediaType()?;
         decoded.CopyAllItems(&input)?;
         input.SetUINT64(&MF_MT_FRAME_RATE, pack(num, den))?;
         input.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, aspect)?;
         input.SetUINT32(&MF_MT_INTERLACE_MODE, progressive)?;
+        if cut.is_some() {
+            // Cropped frames are tightly packed, at their own size.
+            input.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
+            input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
+            input.SetUINT32(&MF_MT_SAMPLE_SIZE, w * h * 3 / 2)?;
+            for aperture in [&MF_MT_MINIMUM_DISPLAY_APERTURE, &MF_MT_GEOMETRIC_APERTURE, &MF_MT_PAN_SCAN_APERTURE] {
+                let _ = input.DeleteItem(aperture);
+            }
+        }
 
         // Re-encoding at the source's own bitrate loses a little; never go below a
         // generous rate for the size, so the clip looks like the original.
@@ -316,7 +360,36 @@ unsafe fn add_video(
 
         let stream = writer.AddStream(&output)?;
         writer.SetInputMediaType(stream, &input, &encoding)?;
-        Ok((stream, (HNS * den as f64 / num as f64).round() as i64))
+        Ok(AddedVideo { stream, frame_duration: (HNS * den as f64 / num as f64).round() as i64, cut })
+    }
+}
+
+/// A copy of the `cut` part of a decoded NV12 frame: the luma rows, then the
+/// half-height rows of interleaved chroma, each `cut.w` bytes wide.
+unsafe fn crop_nv12(sample: &IMFSample, cut: &Cut) -> windows::core::Result<IMFSample> {
+    unsafe {
+        let buffer = sample.ConvertToContiguousBuffer()?;
+        let mut data = std::ptr::null_mut();
+        let mut len = 0u32;
+        buffer.Lock(&mut data, None, Some(&mut len))?;
+        let (stride, height) = (cut.stride as usize, cut.from.1 as usize);
+        let result = if stride * (height + height / 2) > len as usize {
+            Err(MF_E_INVALIDMEDIATYPE.into())
+        } else {
+            let src = std::slice::from_raw_parts(data, len as usize);
+            let (x, y, w, h) = (cut.x as usize, cut.y as usize, cut.w as usize, cut.h as usize);
+            let chroma = stride * height;
+            let mut out = Vec::with_capacity(w * h * 3 / 2);
+            for row in y..y + h {
+                out.extend_from_slice(&src[row * stride + x..row * stride + x + w]);
+            }
+            for row in y / 2..(y + h) / 2 {
+                out.extend_from_slice(&src[chroma + row * stride + x..chroma + row * stride + x + w]);
+            }
+            copy_into_sample(&out)
+        };
+        buffer.Unlock()?;
+        result
     }
 }
 

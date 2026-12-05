@@ -25,6 +25,7 @@ use windows::Win32::System::Variant::VT_UI8;
 use windows::core::{BSTR, Interface, implement};
 
 use super::{Command, Frame, Msg, Shared, Snapshot, Status, copy_rotated, output_size, publish_error};
+use crate::crop::Region;
 
 /// Receives Media Engine events on MF worker threads and forwards them to the engine thread.
 #[implement(IMFMediaEngineNotify)]
@@ -117,6 +118,8 @@ struct Backend {
     loaded: bool,
     snapshot: Snapshot,
     rotation: u16,
+    /// Part of the picture shown, before rotation; `None` for all of it.
+    crop: Option<Region>,
     viewport: (u32, u32),
     /// Set when the current frame must be re-read (resize, rotation, seek while paused).
     redraw: bool,
@@ -179,6 +182,7 @@ impl Backend {
                 loaded: false,
                 snapshot: Snapshot::default(),
                 rotation: 0,
+                crop: None,
                 viewport: (0, 0),
                 redraw: false,
                 has_frame: false,
@@ -271,6 +275,12 @@ impl Backend {
                 Command::SetViewport(w, h) => {
                     if (w, h) != self.viewport {
                         self.viewport = (w, h);
+                        self.redraw = true;
+                    }
+                }
+                Command::SetCrop(crop) => {
+                    if crop != self.crop {
+                        self.crop = crop;
                         self.redraw = true;
                     }
                 }
@@ -472,8 +482,20 @@ impl Backend {
         }
     }
 
+    /// Display size of the part of the picture that is shown (all of it, or the crop).
+    fn shown_size(&self) -> Option<(u32, u32)> {
+        let (w, h) = self.display_size()?;
+        Some(match self.crop {
+            Some(c) => (
+                ((w as f32 * (c.right - c.left)).round() as u32).max(2),
+                ((h as f32 * (c.bottom - c.top)).round() as u32).max(2),
+            ),
+            None => (w, h),
+        })
+    }
+
     fn target_size(&self) -> Option<(u32, u32)> {
-        Some(output_size(self.display_size()?, self.viewport, self.rotation))
+        Some(output_size(self.shown_size()?, self.viewport, self.rotation))
     }
 
     fn ensure_targets(&mut self, width: u32, height: u32) -> windows::core::Result<()> {
@@ -514,13 +536,13 @@ impl Backend {
         self.transfer(self.targets.as_ref()?)
     }
 
-    /// The frame on screen at the video's own size, for saving. Textures this
-    /// size are only needed once, so they aren't kept.
+    /// The frame on screen at the video's own size (cropped like the view), for
+    /// saving. Textures this size are only needed once, so they aren't kept.
     fn capture(&mut self) -> Option<Frame> {
         if !self.has_frame {
             return None;
         }
-        let (w, h) = self.display_size()?;
+        let (w, h) = self.shown_size()?;
         let targets = self.make_targets(w, h).ok()?;
         self.transfer(&targets)
     }
@@ -531,8 +553,10 @@ impl Backend {
         unsafe {
             let dst = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
             let border = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
+            // The source rect crops on the GPU, in the picture's own orientation.
+            let src = self.crop.map(|c| MFVideoNormalizedRect { left: c.left, top: c.top, right: c.right, bottom: c.bottom });
             self.engine
-                .TransferVideoFrame(&targets.render_target, None, &dst, Some(&border))
+                .TransferVideoFrame(&targets.render_target, src.as_ref().map(|s| s as *const _), &dst, Some(&border))
                 .ok()?;
             self.context.CopyResource(&targets.staging, &targets.render_target);
 

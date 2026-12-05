@@ -3,6 +3,9 @@
 //! cargo run --example engine_probe -- test.mp4
 
 #[allow(dead_code)]
+#[path = "../src/crop.rs"]
+mod crop;
+#[allow(dead_code)]
 #[path = "../src/engine/mod.rs"]
 mod engine;
 

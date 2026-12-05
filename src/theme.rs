@@ -82,3 +82,7 @@ pub fn danger() -> Hsla {
 pub fn scrim() -> Hsla {
     look().scrim
 }
+/// Dims the picture outside a crop being drawn.
+pub fn crop_shade() -> Hsla {
+    look().stage.opacity(0.72)
+}

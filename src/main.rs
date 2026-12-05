@@ -15,6 +15,7 @@
 
 mod assets;
 mod clip;
+mod crop;
 mod engine;
 mod family;
 mod platform;

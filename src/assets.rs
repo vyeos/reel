@@ -14,8 +14,8 @@ macro_rules! icons {
 }
 
 icons!(
-    "alert", "back", "camera", "check", "close", "folder", "forward", "fullscreen", "fullscreen-exit",
-    "keyboard", "pause", "play", "replay", "rotate", "scissors", "settings", "speed", "volume", "volume-low", "volume-off",
+    "alert", "back", "camera", "check", "close", "crop", "folder", "forward", "fullscreen", "fullscreen-exit",
+    "keyboard", "pause", "play", "replay", "rotate", "scissors", "settings", "speed", "swap", "volume", "volume-low", "volume-off",
     "win-close", "win-max", "win-min", "win-restore", "reel",
 );
 
