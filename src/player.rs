@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use gpui::{prelude::*, *};
 
 use crate::clip;
+use crate::info;
 use crate::crop::{self, Aspect, Handle, Rect, Region};
 use crate::engine::{Command, CommandSender, Engine, Snapshot, Status};
 use crate::family::{
@@ -282,6 +283,8 @@ pub struct Player {
     viewport: Rc<Cell<(u32, u32)>>,
 
     speed_menu: bool,
+    /// The file-info panel under the name in the title bar.
+    info_open: bool,
     help: bool,
     /// Theme, updates and Reel's own settings (shared with Still and Leaf, see [`crate::family`]).
     settings: Entity<Settings>,
@@ -384,6 +387,7 @@ impl Player {
             viewport: Rc::default(),
             speed_menu: false,
             help: false,
+            info_open: false,
             settings,
             settings_open: false,
             _settings_events: settings_events,
@@ -629,7 +633,9 @@ impl Player {
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.help {
+        if self.info_open {
+            self.info_open = false;
+        } else if self.help {
             self.help = false;
         } else if self.settings_open {
             self.settings_open = false;
@@ -1366,10 +1372,52 @@ impl Render for Player {
                         .child(self.render_controls(cx)),
                 )
             })
+            .when(self.info_open, |d| {
+                d.child(info::dismiss_layer().on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.info_open = false;
+                    cx.notify();
+                })))
+            })
     }
 }
 
 impl Player {
+    /// The name in the title bar. With a file open it is a button that opens
+    /// the file's info: full path, details, Copy path, Show in folder.
+    fn render_name(&self, details: Option<String>, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = self.source.clone();
+        let open = self.info_open && path.is_some();
+        let name = if self.title.is_empty() { SharedString::from("No file open") } else { self.title.clone() };
+        div()
+            .relative()
+            .min_w_0()
+            .flex_shrink()
+            .child(info::name_button(name, path.is_some(), open).when(path.is_some(), |d| {
+                d.tooltip(tip("File info", None)).on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.info_open = !this.info_open;
+                    cx.notify();
+                }))
+            }))
+            .when_some(path.filter(|_| open), |d, path| {
+                let full = path.to_string_lossy().into_owned();
+                d.child(info::popover(
+                    info::panel(&full, details.filter(|s| !s.is_empty()))
+                        .child(info::row("info-copy", "Copy path").on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
+                            this.info_open = false;
+                            cx.notify();
+                        })))
+                        .child(info::row("info-show", info::SHOW_IN_FOLDER).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.reveal_path(&path);
+                            this.info_open = false;
+                            cx.notify();
+                        }))),
+                ))
+            })
+    }
+
     fn render_titlebar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let meta = (self.ready()).then(|| {
             let mut parts = Vec::new();
@@ -1461,22 +1509,7 @@ impl Player {
                     .min_w_0()
                     .flex_1()
                     .child(brand_mark())
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(if self.title.is_empty() { theme::text_faint() } else { theme::text() })
-                            .child(if self.title.is_empty() { SharedString::from("No file open") } else { self.title.clone() }),
-                    )
-                    .when_some(meta, |d, meta| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .font_family(MONO_FONT)
-                                .text_size(px(11.5))
-                                .text_color(theme::text_faint())
-                                .child(meta),
-                        )
-                    }),
+                    .child(self.render_name(meta, cx)),
             )
             .child(
                 div()
@@ -2399,25 +2432,30 @@ impl Player {
     }
 
     fn render_empty(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
+        // The text and the mark share one centered column, so they sit together
+        // near the middle however wide the window is.
+        div().absolute().inset_0().flex().items_center().justify_center().child(
+            div()
+                .relative()
+                .w_full()
+                .max_w(px(880.))
+                .mx(px(40.))
+                .flex()
+                .items_center()
             .child(
-                // Oversized reel as quiet texture, pushed off to the right and centered vertically.
+                // The oversized Reel mark as quiet texture, at the column's right.
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .right(relative(0.08))
+                    .right_0()
                     .flex()
                     .items_center()
                     .child(svg().path("icons/reel.svg").size(px(240.)).text_color(theme::hover())),
             )
             .child(
                 div()
-                    .pl(relative(0.09))
+                    .relative()
                     .flex()
                     .flex_col()
                     .gap(px(10.))
@@ -2460,7 +2498,8 @@ impl Player {
                             .text_color(theme::text_faint())
                             .child(FORMATS),
                     ),
-            )
+            ),
+        )
     }
 
     fn render_loading(&self) -> impl IntoElement {

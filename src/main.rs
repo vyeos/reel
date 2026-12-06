@@ -18,6 +18,7 @@ mod clip;
 mod crop;
 mod engine;
 mod family;
+mod info;
 mod platform;
 mod player;
 mod prefs;

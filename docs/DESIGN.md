@@ -156,15 +156,17 @@ only.
 - Title bar 34 px (38 px on macOS for the traffic lights). Icon buttons are
   30 × 30 with a 16 px icon. Primary and secondary buttons are 32 px tall
   with 12 px padding.
-- Spacing steps: 2, 4, 6, 8, 10, 12, 16 px. Empty-state content sits at 9% from
-  the left edge, not centered.
+- Spacing steps: 2, 4, 6, 8, 10, 12, 16 px. The empty state is one column
+  centered in the window (at most 880 px): the text left, the mark right.
 - One shadow, for things that float (menus): 24 px blur, 8 px down, dark and
   soft. Nothing else has a shadow.
 
 ## Layout
 
-- **Top bar:** brand mark, document name, details in the mono (resolution,
-  length), then app actions (open, shortcuts), then caption buttons.
+- **Top bar:** brand mark, the file name, then app actions (open,
+  shortcuts), then caption buttons. The name is a button: it opens the
+  file-info panel (full path; resolution, length; Copy path, Show in
+  folder).
 - **Bottom bar:** full-width progress line on top. Under it, primary
   controls on the left and view controls on the right (rotate, crop, save
   frame). The volume shows as a number beside its slider, faint while muted.
