@@ -1,3 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" stroke-linejoin="miter">
-  <path d="M11.5 6v12l-8-6zM20.5 6v12l-8-6z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
+  <path fill="#000" d="M11.500 7v10c0 .8-.9 1.200-1.500.8l-6.700-5c-.5-.4-.5-1.200 0-1.600l6.700-5c.6-.4 1.500 0 1.500.8zM20.700 7v10c0 .8-.9 1.200-1.500.8l-6.700-5c-.5-.4-.5-1.200 0-1.600l6.700-5c.6-.4 1.500 0 1.500.8z"/>
 </svg>

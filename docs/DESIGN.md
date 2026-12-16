@@ -1,202 +1,228 @@
 # Design
 
-How Reel looks and why. It's written as a portable guide: follow it to give
-another desktop app the same feel, and change only the parts marked as
-per-app.
+How Reel looks and why. It follows the house design, the same in
+[Still](https://github.com/vyeos/still), Reel and
+[Leaf](https://github.com/vyeos/leaf): soft panels, thin borders, quiet fills,
+islands floating over the content, and one accent. The first part of this file
+is what all three share; the second, from [Reel's window](#reels-window) on, is
+Reel's own.
 
 ## Principles
 
-1. **The content is the interface.** The window is mostly the user's video,
-   document or canvas. Chrome sits in two thin bars, top and bottom, and
-   disappears in full screen.
-2. **Small and quiet.** 16 px icons in 30 px hit areas, 14 px text. Nothing
-   competes with the content for attention. One accent color, used sparingly.
-3. **Made, not generated.** No stock icon set, no system font, no default
-   radius. The fonts are bundled and the icons are drawn for the app, so it
-   doesn't look like every other new app.
-4. **Hardware, not web.** Think camera menus and broadcast gear: narrow type,
-   thin lines, square corners, numbers in a mono with a fixed width. No
-   gradients, glows, glass or bouncy motion.
-5. **Everything has a key.** Every action has a shortcut. Tooltips name the
-   shortcut, and `?` opens the full list. Keys shared with the sibling apps
-   are the same in all of them (see Shared keys).
-6. **One self-contained binary.** Icons and fonts are compiled in. The app
-   looks the same on every machine and needs no installed fonts.
+1. **The content is the interface.** The window is mostly the video. The
+   controls float over it on an island and get out of the way while it plays.
+2. **Quiet.** Everything is a thin veil of the foreground over the
+   background. The accent is the only color, and it means something: this is
+   on, this is selected, this is the one thing to do.
+3. **Soft, not decorated.** Rounded panels, one hairline border, one shadow
+   under what floats. No gradients, glows or tracked capitals. The app icon is
+   the one thing with depth.
+4. **Everything has a key.** Every action has a shortcut, tooltips name it,
+   and `?` lists them all.
+5. **Few settings.** Settings offers what most people would look for; the
+   theme file has the rest.
 
 ## Shared keys
 
-Still, Reel and Leaf answer the same keys for the actions they share, so
-moving between them needs no relearning. A new app binds these too, for
-whichever of the actions it has. On macOS, Ctrl is Cmd.
+The apps answer the same keys for the actions they share. On macOS, Ctrl is
+Cmd.
 
-| Action | Keys | Apps |
-| --- | --- | --- |
-| Full screen | `F` or `F11` | All |
-| Leave full screen | `Esc`, once nothing else is open to close | All |
-| Shortcuts panel | `?` | All |
-| Zoom in / out | `Ctrl =` / `Ctrl -` | Still, Leaf |
-| Fit (to window, or the page) | `Ctrl 0` | Still, Leaf |
-| Actual size | `Ctrl 1` | Still, Leaf |
-| Fit width | `Ctrl 2` | Leaf |
+| Action | Keys |
+| --- | --- |
+| Full screen | `F` or `F11` |
+| Leave full screen | `Esc`, once nothing else is open to close |
+| Shortcuts | `?` |
+| Settings | `Ctrl ,` |
 
-Tooltips and the shortcuts panel show these keys. Keep this list short: a
-shared action gets one key (two at most), not a key for every habit.
+A shared action gets one key (two at most), not a key for every habit.
 
-## Type
+## The theme file
 
-| Role | Face | Size | Notes |
-| --- | --- | --- | --- |
-| Interface text | Barlow Semi Condensed | 14 px | Regular. Medium on buttons, SemiBold for headings. |
-| Numbers, file details, keys | Azeret Mono | 11.5–12 px | Timecodes, resolution, keyboard keys, file formats, the volume. Timecodes read to the frame, `m:ss:ff` (hundredths when the frame rate isn't known), and never run past the file's length. |
-| Small labels | Barlow Semi Condensed | 12 px SemiBold, capitals, tracked | "NO MEDIA", group headings. |
-| Headline | Barlow Semi Condensed | 26–28 px SemiBold | At most one per screen. |
+One file sets the look of every app: `theme.toml` in the folder the apps share
+(`%APPDATA%\vyeos`, `~/Library/Application Support/vyeos`,
+`~/.config/vyeos`). Open apps pick up a change within two seconds.
 
-- Both fonts are under the SIL Open Font License, bundled in `assets/fonts`
-  and registered at startup with `cx.text_system().add_fonts(...)`.
-- Barlow is narrow, so it runs a size larger than a typical UI face (14 px,
-  not 13).
-- **Windows quirk:** DirectWrite lists the semi-condensed cut under the
-  family "Barlow" with a narrower stretch, and GPUI looks fonts up at normal
-  stretch. Ask for `"Barlow"` on Windows and `"Barlow Semi Condensed"`
-  elsewhere (see `src/theme.rs`).
-- GPUI has no letter spacing, so tracked capitals are built letter by letter
-  (`label()` in `src/player.rs`: 1.5 px between letters, 6 px between words).
-- Use sentence case everywhere except small labels. Write short, plain
-  copy: "Open a video to start watching", not "Get started with your media
-  journey".
+```toml
+[look]                   # every app
+background = "#141417"
+foreground = "#fafafa"   # every grey, border and fill is mixed from these two
+accent = ""              # "" = each app's own
+material = "mica"        # mica, mica-alt, acrylic, solid (Windows 11; solid elsewhere)
+corners = "soft"         # sharp, soft, round
+bars = "islands"         # islands, bar
+font = ""                # "" = Segoe UI Variable on Windows
+mono_font = ""           # "" = Cascadia Mono on Windows
+text_size = 100          # percent, 80 to 130
 
-## Icons
+[reel]                   # only what is different in Reel
+bars = "bar"
+```
 
-Drawn for Reel in a hairline style. Don't reach for Lucide, Heroicons,
-Material or similar: the house look relies on these rules.
-
-- 24 × 24 view box, shown at 16 px (18 px for transport controls).
-- `stroke-width="1.5"`, `stroke-linecap="square"`, `stroke-linejoin="miter"`,
-  `fill="none"`. Corners are sharp. Curves only where the object is round
-  (sound waves, a dial).
-- One `<path>` per icon where possible. Keep the shapes geometric: straight
-  lines on whole or half pixels.
-- Play is an outlined triangle. Pause is two plain lines. Skip is two
-  outlined triangles.
-- Colors come from the element (`text_color`), never from the SVG.
-- The window caption buttons (minimize, maximize, close) are thinner still
-  (1 px) and follow the platform's look.
-- The app icon (`assets/brand/logo.svg`) is the one place with gradients and
-  depth: the same reel in metal, with a white hub and the wound film showing
-  through its holes, lit from above on a dark tile. Still and Leaf are drawn
-  the same way: a glass sun on still water, and a folded leaf.
-  `logo-small.svg` is a simpler drawing for 16–32 px. The same icon is the mark
-  in the title bar, at 16 px, and fills the empty screen beside the text, at
-  240 px. Both are rendered from the SVGs by `build.rs`.
+Settings > Look changes the same file, for all apps or only this one. Other
+colors, the fonts and the text size are for the file. Everything drawn has to
+work in all of it: light and dark, each kind of corners, 80 to 130% text,
+islands and one bar, and a change between them while the app runs.
 
 ## Color
 
-Cool charcoal surfaces with one warm accent. Per app, change only the accent
-(and the brand mark); keep the neutrals.
+Worked out in `src/family/look.rs` from the background, the foreground and the
+accent. Drawing code calls `theme::*` and never names a color itself.
 
-| Token | Hex | Use |
+| Function | What it is | Use |
 | --- | --- | --- |
-| stage | `#111317` | Behind the content |
-| chrome | `#1d2026` | Title bar and control bar |
-| elevated | `#262a32` | Menus, panels, tooltips |
-| border | `#30353e` | Bar edges, dividers |
-| border strong | `#3d434e` | Popover and button outlines |
-| hover | `#2a2e36` | Hover fill |
-| active | `#343a44` | Pressed or open fill |
-| text | `#dce0e5` | Main text |
-| text muted | `#a2a8b5` | Secondary text, idle icons |
-| text faint | `#6b7280` | Details, separators, hints |
-| track | `#3a3f4a` | Slider and seek tracks |
-| **accent** | `#e8853d` | Progress, selected items, primary button, labels. **Per app.** |
-| accent hover | `#f09a5a` | |
-| accent subtle | accent at 14% | Selected row fill |
-| on accent | `#1a1410` | Text on the accent |
-| danger | `#c42b1c` | Close button hover only |
+| `window` | the background, thinned over the material | title bar, empty and error screens |
+| `stage` | background toward black, solid | behind the picture |
+| `elevated` | a step above the background, solid | islands, messages, menus, dialogs, tooltips |
+| `scrim` | black at 50% | behind a dialog |
+| `border`, `border_strong` | foreground at 8%, 14% | dividers and controls; things that float |
+| `fill`, `hover`, `active` | foreground at 6%, 9%, 14% | at rest; under the pointer; selected, open or pressed |
+| `track` | foreground at 18% | the seek bar, the volume, progress |
+| `text`, `text_muted`, `text_faint` | foreground, 30% and 48% toward the background | main text; labels and idle icons; details and hints |
+| `accent`, `accent_hover` | Reel's is `#e8853d`, a warm orange | what is on, the primary button, what has played |
+| `accent_subtle` | accent at 16% | behind something that is on |
+| `on_accent` | near-black or white, whichever reads | text on the accent |
+| `danger` | `#f87171` | errors |
 
-The accent marks state ("this is on", "this is selected", "you are here").
-Don't use it for decoration.
+On a light background the accent is darkened until it reads. Something that is
+on has the accent on `accent_subtle`; one choice among several has `active`
+behind it and plain text.
 
-### Themes
+## Type
 
-The values above are **Charcoal**, the default theme. The Settings panel
-(`Ctrl ,`, the sliders button in the title bar) offers three more built in
-(Midnight, Graphite and the light Paper) and an accent on top of any of
-them: the app's own, or one of seven shared ones (Cyan, Blue, Violet, Rose,
-Orange, Amber, Green). A theme can apply to all three apps or to this one
-only.
+| Role | Size | Weight |
+| --- | --- | --- |
+| Interface text | 13 | Regular; Medium for names and buttons |
+| Buttons, tooltips, messages | 12.5 | Medium |
+| Group heading | 12.5 | SemiBold, `text_muted` |
+| Times, numbers that change, paths, keys | 11–12, mono | Regular |
+| Page or dialog title | 16–17 | SemiBold |
+| Empty screen headline | 22 | SemiBold |
 
-- **Saving** a theme puts it in the shared library, so Still, Reel and Leaf
-  all list it. An accent picked on top of a theme isn't saved until you
-  save it.
-- **Export** writes the theme as a plain-text `.theme` file to send to
-  someone; **Import** adds one to the library. The format is in
-  `src/family/palette.rs`.
-- Light themes darken the accent to keep it readable on light surfaces.
-  Code never names a color itself: it calls `theme::*`, which reads the
-  theme in use, so a new color goes in `Palette` (or is worked out in
-  `Look::new`) for every app at once.
-- Reel adds its own **Playback** section between Theme and Updates
-  (`src/prefs.rs`, handed to the panel with `Settings::set_app_section`): the
-  seek step for Left / Right and the back and forward buttons, as a row of
-  segments (5, 10, 15 or 30 s, default 5). It is drawn with the panel's own
-  `section`, `label` and `segment`, so it matches the shared sections.
+- Windows' own Segoe UI Variable and Cascadia Mono. macOS and Linux get the
+  bundled Barlow Semi Condensed and Azeret Mono (`assets/fonts`, SIL Open Font
+  License).
+- Every size goes through `fs()`, which applies the theme's text size.
+- Sentence case everywhere. Short, plain copy: "Open a video". An error says
+  what happened and stops.
 
 ## Shape and spacing
 
-- **The main window keeps the system's corner radius.** Don't draw your own
-  outer frame.
-- Everything inside is nearly square:
+| Element | Size | Radius |
+| --- | --- | --- |
+| Dialog, Settings | 20 px inside | 16 |
+| Island, on-screen message | 42 px tall, 5 px inside | 14 |
+| Menu, file info | 5 px inside | 12 |
+| Title bar cluster | 32 px tall | 10 |
+| Button, icon button, field, segments | 30 px tall | 9 |
+| Menu row, chip | 30, 28 px tall | 8 |
+| Key cap | 20 px tall | 5 |
 
-  | Element | Radius |
-  | --- | --- |
-  | Panels and menus | 4 px |
-  | Buttons, tooltips, on-screen messages | 3 px |
-  | Menu rows, keyboard keys, small tooltips | 2 px |
-  | Slider tracks and knobs | fully round |
+- Every radius goes through `r()`, which applies the theme's corners; full
+  rounds through `pill()`.
+- Spacing steps: 2, 4, 6, 8, 10, 14, 20 px. Islands stand 14 px from the edge
+  and 8 px apart.
 
-- Title bar 34 px (38 px on macOS for the traffic lights). Icon buttons are
-  30 × 30 with a 16 px icon. Primary and secondary buttons are 32 px tall
-  with 12 px padding.
-- Spacing steps: 2, 4, 6, 8, 10, 12, 16 px. The empty state is one column
-  centered in the window (at most 880 px): the text left, the mark right.
-- One shadow, for things that float (menus): 24 px blur, 8 px down, dark and
-  soft. Nothing else has a shadow.
+## Icons
 
-## Layout
-
-- **Top bar:** brand mark, the file name, then app actions (open,
-  shortcuts), then caption buttons. The name is a button: it opens the
-  file-info panel (full path; resolution, length; Copy path, Show in
-  folder).
-- **Bottom bar:** full-width progress line on top. Under it, primary
-  controls on the left and view controls on the right (rotate, crop, save
-  frame). The volume shows as a number beside its slider, faint while muted.
-  Clip marks are posts drawn over the seek track, so the clip reads as one
-  solid line.
-- **Don't repeat the bars over the picture.** Volume, mute, speed and clip
-  marks show in the control bar, so they get no on-screen message; in full
-  screen the bar comes up instead. On-screen messages are for what the bars
-  don't show (the rotation, a saved file, an error).
-- **Crop** works as in Still: drag a frame on the picture or pick an aspect
-  ratio (`A`, `X` turns it), then Apply with `Enter`.
-- **Empty state:** small accent label, one headline, one sentence, a primary
-  button with its shortcut inside, a secondary button, and a large faint
-  icon to the right.
-- **Panels** (shortcuts) slide over the content from the right edge, with a
-  scrim behind. Menus open above the control that opened them.
-- In full screen, both bars hide after a moment of no mouse movement, and
-  the cursor hides with them.
+- 24 × 24 view box, shown at 16 px. Strokes 1.7, round caps and joins, 2–3 px
+  corners on boxes. Only the transport (play, pause, back, forward) is filled.
+- The same action has the same icon in every app: copy the file.
+- Color comes from the element, never from the SVG. The caption glyphs are
+  thinner (1 px), like the system's.
+- **The app icon** (`assets/brand/logo.svg`) is a film reel in metal with a
+  white hub, the wound film showing through its holes, on a near-black tile lit
+  from above. `logo-small.svg` is a simpler drawing for 16–32 px. `build.rs` renders both.
 
 ## Motion
 
-- Short and functional: 140 ms ease-out for on-screen messages, 560 ms for
-  the play flash in the middle of the picture. Pausing fades a pause badge
-  in there (180 ms), and it stays until playback resumes.
-- Hover changes are instant (color only). No scaling, sliding or bouncing.
-- One indeterminate loading line along the top edge while a file opens.
+- Ease-out, 180 ms for what appears, 160 ms for a switch. What a key opens
+  many times a day (Settings, dialogs) doesn't animate, and hover is instant.
+- With Windows' animation effects off, nothing moves (`theme::still()`).
 
-## States to design for every app
+The widgets that follow all this are in `src/family/kit.rs`. Use them before
+drawing something new, and change them in every app or in none.
 
-Empty, loading, error, and the main working state. Each uses the same
-pattern: accent label in capitals, a headline, one line of explanation and
-one action.
+## Reel's window
+
+**Title bar.** At the left, the file's name. It is a button: the panel under
+it has the full path, the picture's size and the length, Copy path and Show in
+folder. At the right, the update button when there is an update, then Open,
+Shortcuts and Settings.
+
+**The controls** are one group, so one wide island (at most 880 px, 14 px from
+the edges in a narrower window) or one bar, with two rows:
+
+| Row | |
+| --- | --- |
+| Seek | the time, the seek bar, the length |
+| Buttons | at the left mute, volume and its number, speed; in the middle back, play, forward; at the right clip, rotate, crop, save frame, full screen |
+
+- Play stands in the middle of the window, wider than the others and filled at
+  rest. In a narrow window the volume slider gives way first.
+- Times read to the frame, `m:ss:ff` (hundredths when the frame rate isn't
+  known), never run past the length, and have room for the longest one, so the
+  bar doesn't move while they run.
+- The seek bar's track is 4 px and its hit area 24. What has played is in the
+  accent. The white knob shows under the pointer and while dragging, and the
+  time under the pointer stands above it.
+- Rotate, crop, clip, mute and a speed other than normal are lit while they
+  are on.
+- There are none on the empty screen: nothing to control.
+
+**Clipping** (`C`) adds a row above the seek bar: Start and End, which set the
+marks to the playhead, the clip's length, then Trim file, the primary Save clip
+and close. On the seek bar the clip is a band behind the track with a post at
+each end, which can be dragged and is drawn over everything else. Progress and
+how it went show in the same row, a long reason on two lines. In a narrow
+window the buttons wrap onto a row of their own.
+
+**Trimming** replaces the file, so it asks first: a dialog with the file's name
+in the title, what is kept and what is lost, Cancel (Esc) and the primary Trim
+(Enter).
+
+**The picture** runs to the window's edges, under the island: it isn't fitted
+above it, since the island goes away. With one bar it has what the bar leaves.
+
+**When the controls hide.** Only what floats over the picture hides: the island
+in a window, and in full screen the controls and the title with them, on
+islands or on two bars. One bar in a window never does.
+
+- They fade out while a video plays and the pointer has rested for about 2 s,
+  or has left the window. In full screen the cursor goes with them; in a window
+  the title bar and the cursor stay.
+- They stay while the video is paused, has ended or can't be played; while the
+  pointer is over them; while a menu, a dialog or Settings is open; during a
+  drag, crop mode or an export. In a window they also stay over a file that is
+  only sound, where they cover nothing.
+- Moving the pointer brings them back, and so does any key whose effect they
+  show.
+
+**Don't say it twice.** Volume, mute, speed, seeking and clip marks show on the
+controls, so they get no message over the picture: the controls come up
+instead. Messages are for what the controls don't show (the rotation, a saved
+frame).
+
+**Crop mode** (`Shift C`) replaces the controls with the aspect ratios and the
+orientation swap, the crop's size in pixels with Full frame, and Cancel and
+Apply; keys still play and seek. The picture keeps 28 px clear of the edges and
+stays clear of the controls and the full-screen title, so every handle can be
+reached. It is dimmed outside the crop; inside are rule-of-thirds lines. The
+frame is a hairline, with a round handle at each corner and a short bar on each
+edge, the same as Still's. These colors (`src/theme.rs`) sit on the picture, so
+they are the same on every theme: the accent is kept light even where a light
+theme darkens it.
+
+**Playing and pausing** show in the middle of the picture: a play badge that
+grows and fades (560 ms), and a pause badge that stays until playback goes on.
+
+**Settings** has a Playback page (`src/prefs.rs`): how far Left, Right and the
+buttons beside Play jump (5, 10, 15 or 30 s).
+
+**States.** Empty: the app's icon, "Open a video", one sentence, Open file and
+Shortcuts, the formats. Loading: a line along the top edge, and the file's name
+in the middle when it takes a moment. Only sound: a speaker and the file's name.
+Error: a red mark, what happened, the file's name, the reason, and Open another
+file. All are centered above the controls.
+
+**Drag and drop.** A file dropped anywhere opens. While it is held over the
+picture, that has an accent border and `accent_subtle` over it.

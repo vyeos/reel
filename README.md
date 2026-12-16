@@ -16,21 +16,21 @@ A minimal, fast video player for the desktop, written in Rust with
 | Open | File picker, drag and drop, `reel clip.mp4`, Open with |
 | Playback | Play/pause, seek by a step you pick in Settings (5, 10, 15 or 30 s), frame step, scrubbing with the time under the pointer. Times read to the frame (`m:ss:ff`; hundredths on macOS, which doesn't report a frame rate yet) |
 | Speed | 0.25× to 3× |
-| View | Full screen with auto-hiding controls (`F` or `F11`; `Esc` leaves it), rotate in 90° steps |
+| View | Controls that get out of the way while a video plays, full screen (`F` or `F11`; `Esc` leaves it), rotate in 90° steps |
 | Crop | Drag a frame on the picture or pick an aspect ratio (`Shift C`), then Apply. Kept in saved clips, trims and frames. Windows only for now |
 | Frames | Save the frame on screen as a PNG (`Shift S`, or the camera button), turned and cropped as shown. On Windows it's taken at the video's own size |
 | Audio | Volume (shown as a number beside its slider), mute, mouse-wheel volume |
 | Clips | Mark a start and end (`I` / `O`, or drag the marks on the seek bar), then save that part as a new MP4 or trim the file down to it. Cuts are frame-exact, and the clip keeps the rotation and crop you set. Windows only for now |
 | Shortcuts | Press `?` in the app for the full list |
-| Themes | Charcoal, Midnight, Graphite or the light Paper, in any accent, for all three apps or just this one (`Ctrl ,`). A saved theme shows up in Still, Reel and Leaf; export it as a `.theme` file to share, or import one you're sent |
+| Look | Dark or light, the accent, the window's material, the corners, and the controls on a floating island or one bar (`Ctrl ,`), for Still, Reel and Leaf together or just this one. One [theme file](docs/DESIGN.md#the-theme-file) holds it all, with any color, font and text size |
 | Updates | Looks for a new release when it starts and every six hours, downloads it in the background, and installs it when you click **Update** in the title bar. Can be turned off in Settings |
 
-On macOS, Ctrl is ⌘. Full screen and the shortcuts panel use the same keys in
+On macOS, Ctrl is ⌘. Full screen, shortcuts and Settings use the same keys in
 Still, Reel and Leaf.
 
 | Shortcuts | Speed |
 | --- | --- |
-| <img src="docs/screenshots/shortcuts.png" alt="The keyboard shortcuts panel over a paused video" width="440"> | <img src="docs/screenshots/speed.png" alt="The playback speed menu with 1.5x selected" width="440"> |
+| <img src="docs/screenshots/shortcuts.png" alt="The keyboard shortcuts over a paused video" width="440"> | <img src="docs/screenshots/speed.png" alt="The playback speed menu with 1.5x selected" width="440"> |
 
 Decoding is done by the system, in hardware where it can: Media Foundation on
 Windows, AVFoundation on macOS and GStreamer on Linux. Frames are scaled on
@@ -88,7 +88,8 @@ backends build in CI but haven't had much real-world use yet; issues welcome.
 [DESIGN.md](docs/DESIGN.md) has the design rules and
 [RELEASE.md](docs/RELEASE.md) how releases are built.
 
-Reel is MIT licensed, and its icons are its own. It bundles
+Reel is MIT licensed, and its icons are its own. On Windows it uses the
+system's fonts; on macOS and Linux it bundles
 [Barlow Semi Condensed](https://github.com/jpt/barlow) and
 [Azeret Mono](https://github.com/displaay/azeret), both under the SIL Open Font
 License (see `assets/fonts`).

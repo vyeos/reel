@@ -1,19 +1,22 @@
-//! What Still, Reel and Leaf share while they run: one library of themes and
-//! one way of updating, kept in a folder all three read.
+//! What Still, Reel and Leaf share: one theme file, one look, one set of
+//! widgets, and one way of updating.
 //!
 //! This folder is the same in all three apps. Each repository has to build on
 //! its own, so it is a copy, not a crate: change it in one app, then copy the
 //! folder to the other two. Nothing in it names the app; that comes in through
 //! [`AppInfo`].
 //!
-//! - [`palette`]: the colors a theme sets, the built-in themes, the `.theme` format
-//! - [`themes`]: saved themes, which one each app uses, import and export
+//! - [`file`]: `theme.toml`, the one theme file every app reads
+//! - [`look`]: the colors, corners, fonts and window material worked out from it
+//! - [`kit`]: the building blocks every app draws with (docs/DESIGN.md)
+//! - [`panel`]: the Settings window, and the title bar's update button
 //! - [`update`]: finding, downloading and installing a newer release
-//! - [`panel`]: the Settings panel and the title bar's update button
 
-pub mod palette;
+pub mod file;
+#[allow(dead_code)] // Not every app draws with all of it.
+pub mod kit;
+pub mod look;
 pub mod panel;
-pub mod themes;
 pub mod update;
 
 use std::io;
@@ -27,13 +30,9 @@ pub struct AppInfo {
     pub slug: &'static str,
     /// GitHub repository the releases come from: "vyeos/still".
     pub repo: &'static str,
-    /// The app's own accent, its hover step and the text on it (docs/DESIGN.md),
-    /// used by themes that leave the accent to the app.
-    pub accent: [u32; 3],
+    /// The app's own accent (docs/DESIGN.md), used unless the theme file sets one.
+    pub accent: u32,
 }
-
-/// Every app in the family, for "Saved themes show up in Still, Reel and Leaf".
-pub const FAMILY: [&str; 3] = ["Still", "Reel", "Leaf"];
 
 /// The folder the apps share:
 ///

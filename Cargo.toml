@@ -1,6 +1,6 @@
 [package]
 name = "reel"
-version = "1.1.0"
+version = "2.0.0"
 edition = "2024"
 description = "Reel: a minimal, fast video player"
 license = "MIT"
@@ -11,6 +11,8 @@ anyhow = "1"
 flume = { version = "0.11", default-features = false, features = ["async"] }
 gpui = "0.2.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Gives the window its material (src/family/look.rs).
+raw-window-handle = "0.6"
 # Checks downloaded updates against the release's SHA256SUMS (src/family/update.rs).
 sha2 = "0.10"
 

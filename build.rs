@@ -3,7 +3,6 @@
 //! - Every system: `OUT_DIR/icon-512.png`, used as the window icon on Linux (X11)
 //!   and the Dock icon on macOS (see `src/platform.rs`).
 //!   The empty screen shows it too.
-//! - Every system: `OUT_DIR/mark-<size>.png`, the mark in the title bar.
 //! - Windows: a multi-size `.ico` embedded as icon resource 1, which gpui loads
 //!   for the window, title bar and taskbar. Small sizes use the simplified mark,
 //!   which stays legible at 16-32 px.
@@ -12,8 +11,6 @@ use std::{env, fs, path::PathBuf};
 
 const FULL_LOGO: &str = "assets/brand/logo.svg";
 const SMALL_LOGO: &str = "assets/brand/logo-small.svg";
-/// 16 px at 100 to 300 % scaling. `src/assets.rs` lists the same sizes.
-const MARK_SIZES: [u32; 7] = [16, 20, 24, 28, 32, 40, 48];
 
 fn main() {
     println!("cargo:rerun-if-changed={FULL_LOGO}");
@@ -23,12 +20,6 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let png = render(FULL_LOGO, 512).encode_png().expect("encode the icon PNG");
     fs::write(out_dir.join("icon-512.png"), png).expect("write the icon PNG");
-
-    // The mark in the title bar, at each size a display scale needs.
-    for size in MARK_SIZES {
-        let png = render(SMALL_LOGO, size).encode_png().expect("encode the mark PNG");
-        fs::write(out_dir.join(format!("mark-{size}.png")), png).expect("write the mark PNG");
-    }
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_windows_icon(&out_dir);

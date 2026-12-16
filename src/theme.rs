@@ -1,88 +1,46 @@
-//! Colors and metrics. The colors come from the theme in use (see
-//! [`crate::family::palette`]): by default the house's cool charcoal with
-//! Reel's warm orange (docs/DESIGN.md).
+//! The shared look ([`crate::family::look`]), and what is Reel's own: its
+//! accent, the colors drawn over a picture, and the sizes of its controls.
 
-use gpui::{Hsla, Rgba};
+use gpui::{Hsla, Pixels, black, px, rgba, white};
 
-use crate::family::palette::look;
+pub use crate::family::look::*;
 
-// Bundled faces (see assets::FONTS): a semi-condensed grotesk for words, a mono for timecodes.
-// DirectWrite files the semi-condensed cut under the family "Barlow" with a narrower
-// stretch, and GPUI looks fonts up at normal stretch, so Windows asks for "Barlow".
-#[cfg(windows)]
-pub const UI_FONT: &str = "Barlow";
-#[cfg(not(windows))]
-pub const UI_FONT: &str = "Barlow Semi Condensed";
-pub const MONO_FONT: &str = "Azeret Mono";
+/// Reel's accent: a warm, slightly desaturated orange.
+pub const ACCENT: u32 = 0xe8853d;
 
-/// Base text size. Barlow is narrow, so it runs a size up from a typical UI face.
-pub const UI_SIZE: f32 = 14.;
+/// The island with the controls is never wider than this.
+pub const CONTROLS_W: f32 = 880.;
+/// Its rows: the seek bar and the buttons.
+pub const SEEK_H: f32 = 24.;
+pub const BUTTONS_H: f32 = 34.;
 
-/// Reel's own accent, its hover step and the text on it: a warm, slightly
-/// desaturated orange.
-pub const ACCENT: [u32; 3] = [0xe8853d, 0xf09a5a, 0x1a1410];
+// Over the picture, which is the same on every theme.
 
-#[allow(dead_code)]
-pub fn hsla(c: Rgba) -> Hsla {
-    c.into()
-}
-
-/// Off-black stage behind the picture.
-pub fn stage() -> Hsla {
-    look().stage
-}
-/// Title bar and control bar.
-pub fn chrome() -> Hsla {
-    look().chrome
-}
-/// Popovers and overlays.
-pub fn elevated() -> Hsla {
-    look().elevated
-}
-pub fn border() -> Hsla {
-    look().border
-}
-pub fn border_strong() -> Hsla {
-    look().border_strong
-}
-pub fn hover() -> Hsla {
-    look().hover
-}
-pub fn active() -> Hsla {
-    look().active
-}
-pub fn text() -> Hsla {
-    look().text
-}
-pub fn text_muted() -> Hsla {
-    look().text_muted
-}
-pub fn text_faint() -> Hsla {
-    look().text_faint
-}
-pub fn accent() -> Hsla {
-    look().accent
-}
-pub fn accent_hover() -> Hsla {
-    look().accent_hover
-}
-pub fn accent_subtle() -> Hsla {
-    look().accent_subtle
-}
-/// Text on top of the accent.
-pub fn on_accent() -> Hsla {
-    look().on_accent
-}
-pub fn track() -> Hsla {
-    look().track
-}
-pub fn danger() -> Hsla {
-    look().danger
-}
-pub fn scrim() -> Hsla {
-    look().scrim
-}
 /// Dims the picture outside a crop being drawn.
 pub fn crop_shade() -> Hsla {
-    look().stage.opacity(0.72)
+    rgba(0x0b0c0fb8).into()
+}
+/// The crop's frame and handles: the accent, kept light where a light theme darkens it.
+pub fn crop_frame() -> Hsla {
+    let accent = accent();
+    Hsla { l: accent.l.max(0.58), ..accent }
+}
+/// The rule-of-thirds lines.
+pub fn crop_guide() -> Hsla {
+    white().opacity(0.28)
+}
+/// Around the handles, so they stand out on any picture.
+pub fn crop_handle_edge() -> Hsla {
+    rgba(0x0b0c0fcc).into()
+}
+
+/// Around a slider's white knob, so it stands out on a light island too.
+pub fn knob_edge() -> Hsla {
+    black().opacity(0.3)
+}
+
+/// The width of `chars` characters of the mono font at `size`, so a number
+/// that changes doesn't move what is next to it.
+pub fn mono_width(chars: usize, size: f32) -> Pixels {
+    fs(size * 0.6) * chars as f32 + px(1.)
 }

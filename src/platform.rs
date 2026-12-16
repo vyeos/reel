@@ -6,7 +6,7 @@
 
 use gpui::{App, KeyBinding, Menu, MenuItem, SystemMenuType};
 
-use crate::player::Quit;
+use crate::keys::Quit;
 
 /// The window's app id on Linux. It must match the name of the `.desktop` file.
 pub const APP_ID: &str = "reel";

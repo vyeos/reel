@@ -1,27 +1,33 @@
-//! The Settings panel (theme and updates) and the title bar's update button.
+//! The Settings window (the look, the app's own settings, the shortcuts and
+//! updates) and the title bar's update button.
 //!
-//! [`Settings`] owns the theme state and the update check for the window. The
-//! app keeps one, shows it docked like the shortcuts panel when it's open,
-//! closes it on [`Closed`], and draws [`update_button`] in its title bar.
-//! An app with settings of its own hands the panel a view for them
-//! ([`Settings::set_app_section`]), drawn between Theme and Updates with
-//! [`section`], [`label`] and [`segment`] so it matches.
-//! Colors and fonts come from the app's `theme` module, which reads the look
-//! this sets ([`palette::set_look`]).
+//! [`Settings`] owns the theme and the update check. The app keeps one, draws
+//! it over its window while it's open, and closes it on [`Closed`]. An app with
+//! settings of its own hands over a view for them ([`Settings::set_app_page`]),
+//! built from [`row`]s so it matches.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{prelude::*, *};
 
 use super::AppInfo;
-use super::palette::{self, ACCENTS, Look, Palette};
-use super::themes::{self, Accent, State};
+use super::file::{self, Bars, Choice, Corners, DARK, Edit, LIGHT, Material, State, Theme};
+use super::kit::{self, Kind, button, heading, icon, icon_button, keys, segment, segments, tip, toggle};
+use super::look::{self as theme, fs, r};
 use super::update::{self, Install, Prepared, Version};
-use crate::theme::{self, MONO_FONT, UI_FONT};
 
-/// How often the shared folder is looked at for a theme picked in another app.
+/// How often the theme file is looked at for changes made elsewhere.
 const WATCH_EVERY: Duration = Duration::from_millis(1500);
+
+/// Accents to pick from besides the app's own; the theme file takes any.
+const ACCENTS: &[(&str, u32)] = &[
+    ("Indigo", 0x7c8cff),
+    ("Cyan", 0x55b4d4),
+    ("Green", 0x6cc38a),
+    ("Gold", 0xebb83c),
+    ("Orange", 0xe8853d),
+    ("Rose", 0xe0708f),
+];
 
 #[derive(Clone, Debug)]
 pub enum UpdateState {
@@ -38,72 +44,128 @@ pub enum UpdateState {
     Failed(SharedString),
 }
 
-/// Sent when the panel asks to be closed (its close button, or a click outside).
+/// Sent when the window asks to be closed (its close button, or a click outside).
 pub struct Closed;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Look,
+    /// The app's own settings.
+    App,
+    Shortcuts,
+    Updates,
+}
+
+/// Groups of (keys, what they do), as the Shortcuts page lists them.
+pub type Shortcuts = Vec<(SharedString, Vec<(SharedString, SharedString)>)>;
 
 pub struct Settings {
     app: &'static AppInfo,
-    pub themes: State,
+    state: State,
+    /// Changes go to this app's section of the theme file, not to every app.
+    only_here: bool,
+    page: Page,
+    shortcuts: Shortcuts,
+    /// The app's own page: its name, icon and content.
+    app_page: Option<(&'static str, &'static str, AnyView)>,
     pub update: UpdateState,
     auto_update: bool,
+    /// The automatic-updates switch was just flipped (its knob slides).
+    flipped: bool,
     install: Install,
-    /// A line under the theme buttons after saving, importing or exporting.
-    note: Option<(SharedString, bool)>,
-    /// Writes in flight: the folder watcher waits for them, so it never reads
-    /// back a half-saved choice over the one on screen.
-    writing: usize,
+    /// The theme file couldn't be written.
+    error: Option<SharedString>,
+    /// Changes not in the file yet, and whether they are being written. The
+    /// watcher waits for them, so it never reads back an older look.
+    pending: Vec<Edit>,
+    writing: bool,
     _watch: Task<()>,
     _schedule: Task<()>,
     work: Option<Task<()>>,
-    theme_work: Option<Task<()>>,
-    /// The app's own settings, if it has any.
-    app_section: Option<AnyView>,
 }
 
 impl EventEmitter<Closed> for Settings {}
 
 impl Settings {
     /// Reads the theme before the first frame, so the window never opens in
-    /// the wrong colors, then starts watching the shared folder and, in
-    /// release builds, looking for updates.
-    pub fn new(app: &'static AppInfo, cx: &mut Context<Self>) -> Self {
-        let themes = State::load(app.slug);
-        palette::set_look(Look::new(&themes.palette(), app.accent));
+    /// the wrong look, then starts watching the file and, in release builds,
+    /// looking for updates.
+    pub fn new(app: &'static AppInfo, shortcuts: Shortcuts, cx: &mut Context<Self>) -> Self {
+        let state = State::load(app.slug);
+        theme::set(&state.theme, app.accent, cx);
         cx.background_executor().spawn(async move { update::clean_up(app) }).detach();
 
         let mut settings = Self {
             app,
-            themes,
+            only_here: state.own,
+            state,
+            page: Page::Look,
+            shortcuts,
+            app_page: None,
             update: UpdateState::Idle,
             auto_update: update::auto_enabled(),
+            flipped: false,
             install: Install::detect(),
-            note: None,
-            writing: 0,
+            error: None,
+            pending: Vec::new(),
+            writing: false,
             _watch: Task::ready(()),
             _schedule: Task::ready(()),
             work: None,
-            theme_work: None,
-            app_section: None,
         };
         settings._watch = settings.watch(cx);
         settings._schedule = settings.schedule(cx);
         settings
     }
 
+    /// Adds a page for the app's own settings.
+    #[allow(dead_code)] // Not every app has any.
+    pub fn set_app_page(&mut self, name: &'static str, icon: &'static str, view: AnyView, cx: &mut Context<Self>) {
+        self.app_page = Some((name, icon, view));
+        cx.notify();
+    }
+
+    /// A key or button for `page` was pressed while the window is `open`:
+    /// goes to the page, and returns whether the window is open after it
+    /// (pressed again on its own page, it closes).
+    pub fn toggle(&mut self, page: Page, open: bool, cx: &mut Context<Self>) -> bool {
+        // The settings button closes the window whichever page it shows.
+        let close = open && (self.page == page || page == Page::Look);
+        if !close {
+            self.page = page;
+            self.flipped = false;
+        }
+        cx.notify();
+        !close
+    }
+
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
     fn watch(&self, cx: &mut Context<Self>) -> Task<()> {
         let slug = self.app.slug;
         cx.spawn(async move |this, cx| {
             let bg = cx.background_executor().clone();
-            let mut last = bg.spawn(async move { themes::fingerprint(slug) }).await;
+            let mut last = bg.spawn(async { file::stamp() }).await;
             loop {
                 bg.timer(WATCH_EVERY).await;
-                let Ok(writing) = this.read_with(cx, |s, _| s.writing) else {
+                let Ok(busy) = this.read_with(cx, |s, _| s.writing) else {
                     break;
                 };
-                if writing > 0 {
+                if busy {
                     continue;
                 }
-                let now = bg.spawn(async move { themes::fingerprint(slug) }).await;
+                let now = bg.spawn(async { file::stamp() }).await;
+                // Windows' transparency and animation switches count too.
+                let system = this.update(cx, |_, cx| {
+                    if theme::look_at_system() {
+                        cx.refresh_windows();
+                    }
+                });
+                if system.is_err() {
+                    break;
+                }
                 if now == last {
                     continue;
                 }
@@ -136,210 +198,108 @@ impl Settings {
         })
     }
 
-    /// Shows the app's own settings between Theme and Updates.
-    pub fn set_app_section(&mut self, view: AnyView, cx: &mut Context<Self>) {
-        self.app_section = Some(view);
-        cx.notify();
-    }
+    // The theme
 
-    // Themes
-
+    /// The file as it is now. Changes made meanwhile stay on top.
     fn adopt(&mut self, state: State, cx: &mut Context<Self>) {
-        if state != self.themes {
-            self.themes = state;
-            self.apply(cx);
+        if self.writing || state == self.state {
+            return;
         }
+        self.only_here = state.own || (self.only_here && self.state.own == state.own);
+        self.state = state;
+        self.apply(cx);
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
-        palette::set_look(Look::new(&self.themes.palette(), self.app.accent));
+        theme::set(&self.state.theme, self.app.accent, cx);
         cx.refresh_windows();
         cx.notify();
     }
 
-    fn persist(&mut self, cx: &mut Context<Self>) {
-        let state = self.themes.clone();
-        let slug = self.app.slug;
-        self.writing += 1;
-        cx.spawn(async move |this, cx| {
-            let saved = cx.background_executor().spawn(async move { state.save_choice(slug) }).await;
-            this.update(cx, |s, cx| {
-                s.writing -= 1;
-                if let Err(err) = saved {
-                    s.note = Some((format!("Couldn't save the choice: {err}").into(), true));
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
+    fn section(&self) -> &'static str {
+        if self.only_here { self.app.slug } else { "look" }
     }
 
-    fn change(&mut self, edit: impl FnOnce(&mut State), cx: &mut Context<Self>) {
-        edit(&mut self.themes);
-        self.note = None;
+    fn set(&mut self, values: &[(&'static str, String)], cx: &mut Context<Self>) {
+        let section = self.section();
+        for (key, value) in values {
+            self.state.theme.set(key, value);
+            self.pending.push(Edit::Set { section, key, value: value.clone() });
+        }
+        self.state.own |= self.only_here;
         self.apply(cx);
-        self.persist(cx);
+        self.write(cx);
     }
 
-    pub fn set_per_app(&mut self, per_app: bool, cx: &mut Context<Self>) {
-        self.change(|t| t.per_app = per_app, cx);
+    fn pick<C: Choice>(&mut self, key: &'static str, choice: C, cx: &mut Context<Self>) {
+        self.set(&[(key, choice.id().to_string())], cx);
     }
 
-    pub fn pick_theme(&mut self, id: String, cx: &mut Context<Self>) {
-        self.change(
-            |t| {
-                let choice = t.choice_mut();
-                choice.theme = id;
-                choice.accent = Accent::Theme;
-            },
-            cx,
-        );
+    /// For every app again: what differs here is forgotten.
+    fn share(&mut self, cx: &mut Context<Self>) {
+        self.only_here = false;
+        if self.state.own {
+            self.pending.push(Edit::Clear { section: self.app.slug });
+            self.write(cx);
+        }
+        cx.notify();
     }
 
-    pub fn pick_accent(&mut self, accent: Accent, cx: &mut Context<Self>) {
-        self.change(
-            |t| {
-                // Picking what the theme already has is the theme's own accent, not an override.
-                let own = t.current().theme.palette.accent;
-                let same = match accent {
-                    Accent::App => own.is_none(),
-                    Accent::Color(c) => own == Some(c),
-                    Accent::Theme => true,
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        if self.only_here {
+            self.pending.push(Edit::Clear { section: self.app.slug });
+            self.write(cx);
+        } else {
+            self.set(&Theme::default().entries(), cx);
+        }
+    }
+
+    /// Writes what is pending, then reads the file back: it may hold changes
+    /// made by hand or in another app.
+    fn write(&mut self, cx: &mut Context<Self>) {
+        if self.writing {
+            return;
+        }
+        self.writing = true;
+        let slug = self.app.slug;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(edits) = this.update(cx, |s, _| std::mem::take(&mut s.pending)) else {
+                    return;
                 };
-                t.choice_mut().accent = if same { Accent::Theme } else { accent };
-            },
-            cx,
-        );
-    }
-
-    /// Adds the look on screen to the library, where every app lists it.
-    pub fn save_theme(&mut self, cx: &mut Context<Self>) {
-        let theme = self.themes.as_theme();
-        self.run_theme_task(
-            move || {
-                let id = themes::save(&theme)?;
-                Ok((id, format!("Saved {}. It's in {} now.", theme.name, family_list()).into()))
-            },
-            cx,
-        );
-    }
-
-    pub fn delete_theme(&mut self, id: String, cx: &mut Context<Self>) {
-        let name = self.themes.entry(&id).map(|e| e.theme.name.clone()).unwrap_or_default();
-        let slug = self.app.slug;
-        self.writing += 1;
-        self.theme_work = Some(cx.spawn(async move |this, cx| {
-            let gone = id.clone();
-            let result =
-                cx.background_executor().spawn(async move { themes::delete(&gone).map(|()| State::load(slug)) }).await;
-            this.update(cx, |s, cx| {
-                s.writing -= 1;
-                match result {
-                    Ok(mut state) => {
-                        // Whatever used it falls back to Charcoal.
-                        for choice in [&mut state.global, &mut state.own] {
-                            if choice.theme == id {
-                                *choice = themes::Choice::default();
-                            }
+                let (written, state) = cx
+                    .background_executor()
+                    .spawn(async move { (file::edit(&edits), State::load(slug)) })
+                    .await;
+                let more = this.update(cx, |s, cx| {
+                    if !s.pending.is_empty() {
+                        return true;
+                    }
+                    s.writing = false;
+                    match written {
+                        Ok(()) => {
+                            s.error = None;
+                            s.adopt(state, cx);
                         }
-                        s.themes = state;
-                        s.note = Some((format!("Deleted {name}.").into(), false));
-                        s.apply(cx);
-                        s.persist(cx);
+                        Err(err) => s.error = Some(format!("Couldn't save theme.toml: {err}").into()),
                     }
-                    Err(err) => {
-                        s.note = Some((format!("{err:#}").into(), true));
-                        cx.notify();
-                    }
-                }
-            })
-            .ok();
-        }));
-    }
-
-    pub fn import(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import theme".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            this.update(cx, |s, cx| {
-                s.run_theme_task(
-                    move || {
-                        let (id, name) = themes::import(&path)?;
-                        Ok((id, format!("Imported {name}. It's in {} now.", family_list()).into()))
-                    },
-                    cx,
-                )
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    pub fn export(&mut self, cx: &mut Context<Self>) {
-        let theme = self.themes.as_theme();
-        let folder = export_folder();
-        let target = cx.prompt_for_new_path(&folder, Some(&format!("{}.theme", theme.name)));
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = target.await else {
-                return;
-            };
-            let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let result = cx.background_executor().spawn(async move { themes::export(&theme, &path) }).await;
-            this.update(cx, |s, cx| {
-                s.note = Some(match result {
-                    Ok(()) => (format!("Exported {file}. Send it to share the theme.").into(), false),
-                    Err(err) => (format!("{err:#}").into(), true),
+                    cx.notify();
+                    false
                 });
-                cx.notify();
-            })
-            .ok();
+                if !more.unwrap_or(false) {
+                    return;
+                }
+            }
         })
         .detach();
     }
 
-    /// Runs a library change in the background, then picks the theme it
-    /// returns and shows its message.
-    fn run_theme_task(
-        &mut self,
-        task: impl FnOnce() -> anyhow::Result<(String, SharedString)> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let slug = self.app.slug;
-        self.writing += 1;
-        self.theme_work = Some(cx.spawn(async move |this, cx| {
-            let result =
-                cx.background_executor().spawn(async move { task().map(|done| (done, State::load(slug))) }).await;
-            this.update(cx, |s, cx| {
-                s.writing -= 1;
-                match result {
-                    Ok(((id, message), mut state)) => {
-                        let choice = state.choice_mut();
-                        choice.theme = id;
-                        choice.accent = Accent::Theme;
-                        s.themes = state;
-                        s.note = Some((message, false));
-                        s.apply(cx);
-                        s.persist(cx);
-                    }
-                    Err(err) => {
-                        s.note = Some((format!("{err:#}").into(), true));
-                        cx.notify();
-                    }
-                }
-            })
-            .ok();
-        }));
+    fn show_file(&mut self, cx: &mut Context<Self>) {
+        match file::ensure() {
+            Ok(path) => cx.reveal_path(&path),
+            Err(err) => self.error = Some(format!("Couldn't make theme.toml: {err}").into()),
+        }
+        cx.notify();
     }
 
     // Updates
@@ -434,364 +394,154 @@ impl Settings {
     }
 }
 
-fn family_list() -> String {
-    let [a, b, c] = super::FAMILY;
-    format!("{a}, {b} and {c}")
-}
-
-fn export_folder() -> PathBuf {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    match home {
-        Some(home) if home.join("Downloads").is_dir() => home.join("Downloads"),
-        Some(home) => home,
-        None => std::env::temp_dir(),
-    }
-}
-
 /// The title bar's update button: "Update to 0.3.1" once a download is
 /// ready, "0.3.1 is out" when this copy can't install it. `None` otherwise.
 pub fn update_button(settings: &Entity<Settings>, cx: &App) -> Option<AnyElement> {
     let s = settings.read(cx);
-    let (text, ready) = match &s.update {
-        UpdateState::Ready(p) => (format!("Update to {}", p.version), true),
-        UpdateState::Available(v) => (format!("{v} is out"), false),
-        UpdateState::Installing => ("Updating…".to_string(), true),
+    let (text, kind) = match &s.update {
+        UpdateState::Ready(p) => (format!("Update to {}", p.version), Kind::Primary),
+        UpdateState::Available(v) => (format!("{v} is out"), Kind::Plain),
+        UpdateState::Installing => ("Updating…".to_string(), Kind::Primary),
         _ => return None,
     };
-    let tip_text = if ready {
+    let about = if kind == Kind::Primary {
         format!("Restart {} with the new version", s.app.name)
     } else {
         "Open the release page".to_string()
     };
     let settings = settings.clone();
     Some(
-        div()
-            .id("tb-update")
-            .flex_none()
-            .h(px(24.))
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .rounded(px(3.))
+        button("tb-update", text, kind, true)
             .occlude()
-            .cursor_pointer()
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .map(|d| {
-                if ready {
-                    d.bg(theme::accent()).text_color(theme::on_accent()).hover(|s| s.bg(theme::accent_hover()))
-                } else {
-                    d.border_1()
-                        .border_color(theme::accent())
-                        .text_color(theme::accent())
-                        .hover(|s| s.bg(theme::accent_subtle()))
-                }
-            })
-            .tooltip(move |_, cx| cx.new(|_| Tip(tip_text.clone().into())).into())
+            .tooltip(tip(about, None))
             .on_click(move |_, _, cx| settings.update(cx, |s, cx| s.install(cx)))
-            .child(text)
             .into_any_element(),
     )
 }
 
-struct Tip(SharedString);
+// Drawing
 
-impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .bg(theme::elevated())
-            .border_1()
-            .border_color(theme::border_strong())
-            .rounded(px(3.))
-            .font_family(UI_FONT)
-            .text_size(px(13.))
-            .text_color(theme::text())
-            .child(self.0.clone())
-    }
-}
-
-// Drawing. The pieces follow docs/DESIGN.md; they are drawn here, not with the
-// app's own widgets, so the panel is the same code in every app.
-
-/// Small label in tracked capitals (GPUI has no letter spacing: a box per letter).
-pub fn label(text: &str) -> Div {
+/// One setting: its name (and a few words about it), and its control.
+/// `first` has no line above it.
+pub fn row(name: &'static str, about: Option<SharedString>, first: bool, control: impl IntoElement) -> Div {
     div()
+        .flex_none()
+        .min_h(px(48.))
+        .py(px(8.))
         .flex()
-        .gap(px(6.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::text_faint())
-        .children(
-            text.to_uppercase()
-                .split(' ')
-                .map(|word| div().flex().gap(px(1.5)).children(word.chars().map(|c| div().child(c.to_string())))),
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_x(px(16.))
+        .gap_y(px(6.))
+        .when(!first, |d| d.border_t_1().border_color(theme::border()))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .child(div().font_weight(FontWeight::MEDIUM).child(name))
+                .when_some(about, |d, about| {
+                    d.child(div().text_size(fs(12.)).text_color(theme::text_faint()).child(about))
+                }),
         )
-}
-
-fn button(id: &'static str, text: &'static str, primary: bool, enabled: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .h(px(30.))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .rounded(px(3.))
-        .map(|d| {
-            if primary {
-                d.bg(theme::accent()).text_color(theme::on_accent()).font_weight(FontWeight::MEDIUM)
-            } else {
-                d.border_1().border_color(theme::border_strong()).text_color(theme::text())
-            }
-        })
-        .when(enabled, |d| {
-            d.cursor_pointer().map(|d| {
-                if primary {
-                    d.hover(|s| s.bg(theme::accent_hover()))
-                } else {
-                    d.hover(|s| s.bg(theme::hover())).active(|s| s.bg(theme::active()))
-                }
-            })
-        })
-        .when(!enabled, |d| d.opacity(0.4))
-        .child(text)
-}
-
-pub fn segment(id: impl Into<ElementId>, text: String, selected: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_1()
-        .h(px(28.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(2.))
-        .cursor_pointer()
-        .text_color(if selected { theme::accent() } else { theme::text_muted() })
-        .when(selected, |d| d.bg(theme::accent_subtle()))
-        .when(!selected, |d| d.hover(|s| s.bg(theme::hover()).text_color(theme::text())))
-        .child(text)
-}
-
-fn swatch(id: impl Into<ElementId>, color: Hsla, selected: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .size(px(26.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_2()
-        .border_color(if selected { theme::text() } else { gpui::transparent_black() })
-        .cursor_pointer()
-        .hover(|s| s.border_color(theme::text_muted()))
-        .child(div().size(px(18.)).rounded_full().bg(color))
-}
-
-pub fn section(title: &str) -> Div {
-    div()
-        .flex_none()
-        .px(px(16.))
-        .py(px(14.))
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .border_b_1()
-        .border_color(theme::border())
-        .child(label(title))
+        .child(control)
 }
 
 impl Settings {
-    /// A small window drawn in the theme's colors, and its name.
-    fn theme_card(&self, index: usize, entry: &themes::Entry, cx: &mut Context<Self>) -> impl IntoElement {
-        let selected = self.themes.current().id == entry.id;
-        let look = Look::new(&entry.theme.palette, self.app.accent);
-        let id = entry.id.clone();
-        let delete_id = entry.id.clone();
-        let line = |w: f32, color: Hsla| div().h(px(3.)).w(px(w)).rounded(px(1.)).bg(color);
+    /// A [`Choice`] as a segmented control.
+    fn choice<C: Choice>(&self, key: &'static str, now: C, cx: &mut Context<Self>) -> Div {
+        segments().children(C::ALL.iter().enumerate().map(|(i, &(value, _, label))| {
+            segment((key, i), label, value == now).on_click(cx.listener(move |s, _, _, cx| s.pick(key, value, cx)))
+        }))
+    }
+
+    fn render_look(&self, cx: &mut Context<Self>) -> Div {
+        let t = &self.state.theme;
+        let backdrop = (t.background, t.foreground);
+        let backdrops = segments().children([("Dark", DARK), ("Light", LIGHT)].into_iter().enumerate().map(
+            |(i, (label, colors))| {
+                segment(("backdrop", i), label, backdrop == colors).on_click(cx.listener(move |s, _, _, cx| {
+                    s.set(&[("background", file::hex(colors.0)), ("foreground", file::hex(colors.1))], cx)
+                }))
+            },
+        ));
+
+        let swatch = |i: usize, name: String, color: Option<u32>, cx: &mut Context<Self>| {
+            let on = t.accent == color;
+            div()
+                .id(("accent", i))
+                .size(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme::pill())
+                .border_2()
+                .border_color(if on { theme::text() } else { gpui::transparent_black() })
+                .cursor_pointer()
+                .when(!on, |d| d.hover(|s| s.border_color(theme::border_strong())))
+                .tooltip(tip(name, None))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.set(&[("accent", color.map(file::hex).unwrap_or_default())], cx)
+                }))
+                .child(div().size(px(16.)).rounded(theme::pill()).bg(theme::accent_shown(color)))
+        };
+        // The app's own first, then the others that aren't it.
+        let mut accents = vec![swatch(0, format!("{}'s own", self.app.name), None, cx)];
+        for (i, (name, color)) in ACCENTS.iter().enumerate().filter(|(_, a)| a.1 != self.app.accent) {
+            accents.push(swatch(i + 1, name.to_string(), Some(*color), cx));
+        }
+
         div()
-            .id(("theme", index))
-            .w(px(149.))
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .p(px(5.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(if selected { theme::accent() } else { gpui::transparent_black() })
-            .when(selected, |d| d.bg(theme::accent_subtle()))
-            .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.pick_theme(id.clone(), cx)))
-            .child(
-                div()
-                    .h(px(54.))
-                    .rounded(px(3.))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(look.border)
-                    .bg(look.stage)
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .h(px(12.))
-                            .px(px(5.))
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .bg(look.chrome)
-                            .border_b_1()
-                            .border_color(look.border)
-                            .child(div().size(px(5.)).rounded_full().bg(look.accent))
-                            .child(line(30., look.text_muted)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .p(px(6.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(line(64., look.text))
-                            .child(line(44., look.text_faint))
-                            .child(div().mt(px(2.)).h(px(6.)).w(px(28.)).rounded(px(1.)).bg(look.accent)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.))
-                            .text_color(if selected { theme::text() } else { theme::text_muted() })
-                            .child(entry.theme.name.clone()),
-                    )
-                    .when(entry.saved, |d| {
-                        d.child(
-                            div()
-                                .id(("delete-theme", index))
-                                .flex_none()
-                                .size(px(18.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(2.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::active()))
-                                .tooltip(|_, cx| cx.new(|_| Tip("Delete this saved theme".into())).into())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.delete_theme(delete_id.clone(), cx);
-                                }))
-                                .child(svg().path("icons/close.svg").size(px(12.)).text_color(theme::text_faint())),
-                        )
-                    }),
-            )
+            .child(row("Background", None, true, backdrops))
+            .child(row("Accent", None, false, div().flex().gap(px(2.)).children(accents)))
+            .when(cfg!(windows), |d| {
+                let off = !theme::transparency() && t.material != Material::Solid;
+                let about = off.then(|| "Windows' transparency is off".into());
+                d.child(row("Material", about, false, self.choice::<Material>("material", t.material, cx)))
+            })
+            .child(row("Corners", None, false, self.choice::<Corners>("corners", t.corners, cx)))
+            .child(row("Controls", None, false, self.choice::<Bars>("bars", t.bars, cx)))
+            .child(row(
+                "Theme file",
+                Some("Fonts, text size and any color".into()),
+                false,
+                button("theme-file", "Show file", Kind::Plain, true).on_click(cx.listener(|s, _, _, cx| s.show_file(cx))),
+            ))
+            .when_some(self.error.clone(), |d, error| {
+                d.child(div().pt(px(6.)).text_size(fs(12.)).text_color(theme::danger()).child(error))
+            })
     }
 
-    fn render_theme_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let per_app = self.themes.per_app;
-        let palette: Palette = self.themes.palette();
-        let light = palette.light;
-        // Swatches as they'd look on this theme: light themes darken accents.
-        let shown = |accent: Option<u32>| Look::new(&Palette { accent, light, ..palette }, self.app.accent).accent;
-        let accent_name = match palette.accent {
-            None => format!("{}'s own", self.app.name),
-            Some(c) => palette::accent_name(c).map(str::to_string).unwrap_or_else(|| palette::hex(c)),
-        };
-        let unsaved = self.themes.unsaved();
+    /// Who a change is for, at the top of the Look page.
+    fn render_scope(&self, cx: &mut Context<Self>) -> Div {
+        segments()
+            .child(segment("scope-all", "All apps", !self.only_here).on_click(cx.listener(|s, _, _, cx| s.share(cx))))
+            .child(segment("scope-app", format!("Only {}", self.app.name), self.only_here).on_click(cx.listener(
+                |s, _, _, cx| {
+                    s.only_here = true;
+                    cx.notify();
+                },
+            )))
+    }
 
-        let entries: Vec<themes::Entry> = self.themes.entries.clone();
-        let cards: Vec<AnyElement> =
-            entries.iter().enumerate().map(|(i, e)| self.theme_card(i, e, cx).into_any_element()).collect();
-
-        section("Theme")
-            .child(
+    fn render_shortcuts(&self) -> Div {
+        div().flex().flex_col().gap(px(18.)).children(self.shortcuts.iter().map(|(group, rows)| {
+            div().flex().flex_col().child(heading(group.clone()).pb(px(6.))).children(rows.iter().map(|(combo, what)| {
                 div()
-                    .flex()
-                    .gap(px(2.))
-                    .p(px(2.))
-                    .rounded(px(3.))
-                    .border_1()
-                    .border_color(theme::border())
-                    .child(
-                        segment("scope-all", "All apps".into(), !per_app)
-                            .on_click(cx.listener(|this, _, _, cx| this.set_per_app(false, cx))),
-                    )
-                    .child(
-                        segment("scope-app", format!("Only {}", self.app.name), per_app)
-                            .on_click(cx.listener(|this, _, _, cx| this.set_per_app(true, cx))),
-                    ),
-            )
-            .child(div().flex().flex_wrap().gap(px(6.)).children(cards))
-            .child(
-                div()
+                    .min_h(px(30.))
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(label("Accent"))
-                    .child(div().text_size(px(12.5)).text_color(theme::text_muted()).child(accent_name)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(4.))
-                    .child(
-                        swatch("accent-app", shown(None), palette.accent.is_none())
-                            .tooltip({
-                                let name = self.app.name;
-                                move |_, cx| cx.new(|_| Tip(format!("{name}'s own").into())).into()
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_accent(Accent::App, cx))),
-                    )
-                    .children(ACCENTS.iter().enumerate().map(|(i, (name, color))| {
-                        let color = *color;
-                        let name: SharedString = (*name).into();
-                        swatch(("accent", i), shown(Some(color)), palette.accent == Some(color))
-                            .tooltip(move |_, cx| cx.new(|_| Tip(name.clone())).into())
-                            .on_click(cx.listener(move |this, _, _, cx| this.pick_accent(Accent::Color(color), cx)))
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(
-                        button("theme-save", "Save theme", unsaved, unsaved)
-                            .when(unsaved, |d| d.on_click(cx.listener(|this, _, _, cx| this.save_theme(cx)))),
-                    )
-                    .child(
-                        button("theme-import", "Import…", false, true)
-                            .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
-                    )
-                    .child(
-                        button("theme-export", "Export…", false, true)
-                            .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
-                    ),
-            )
-            .child(div().text_size(px(12.5)).line_height(px(17.)).map(|d| match &self.note {
-                Some((text, error)) => {
-                    d.text_color(if *error { theme::danger() } else { theme::text_muted() }).child(text.clone())
-                }
-                None => d.text_color(theme::text_faint()).child(if unsaved {
-                    format!("Save this look to use it in {} too.", other_apps(self.app.name))
-                } else {
-                    format!("Saved themes show up in {}. Export one to share it as a .theme file.", family_list())
-                }),
+                    .gap(px(16.))
+                    .child(div().min_w_0().child(what.clone()))
+                    .child(keys(combo))
             }))
+        }))
     }
 
-    fn render_update_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_updates(&self, cx: &mut Context<Self>) -> Div {
         let current = Version::current();
         let name = self.app.name;
         let (status, error): (String, bool) = match &self.update {
@@ -814,136 +564,170 @@ impl Settings {
             UpdateState::Installing => ("Installing…".into(), false),
             UpdateState::Failed(err) => (err.to_string(), true),
         };
-        let action = match &self.update {
-            UpdateState::Ready(_) => Some(("update-go", "Restart to update", true, true)),
-            UpdateState::Available(_) => Some(("update-go", "Release page", false, true)),
+        let (go, label, kind, enabled) = match &self.update {
+            UpdateState::Ready(_) => (true, "Restart to update", Kind::Primary, true),
+            UpdateState::Available(_) => (true, "Release page", Kind::Plain, true),
             UpdateState::Checking | UpdateState::Downloading(_) | UpdateState::Installing => {
-                Some(("update-check", "Check now", false, false))
+                (false, "Check now", Kind::Plain, false)
             }
-            _ => Some(("update-check", "Check now", false, true)),
+            _ => (false, "Check now", Kind::Plain, true),
         };
         let auto = self.auto_update;
 
-        section("Updates")
+        div()
+            .flex()
+            .flex_col()
+            .child(row(
+                "Update automatically",
+                Some("Looks for a new version every few hours".into()),
+                true,
+                toggle("update-auto", auto, self.flipped).on_click(cx.listener(move |s, _, _, cx| {
+                    s.flipped = true;
+                    s.set_auto_update(!auto, cx)
+                })),
+            ))
             .child(
                 div()
-                    .id("update-auto")
+                    .py(px(12.))
                     .flex()
                     .items_center()
-                    .gap(px(10.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_auto_update(!auto, cx)))
+                    .justify_between()
+                    .gap(px(16.))
+                    .border_t_1()
+                    .border_color(theme::border())
                     .child(
                         div()
-                            .flex_none()
-                            .size(px(16.))
-                            .rounded(px(2.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .map(|d| {
-                                if auto {
-                                    d.bg(theme::accent())
-                                } else {
-                                    d.border_1().border_color(theme::border_strong())
-                                }
-                            })
-                            .when(auto, |d| {
-                                d.child(svg().path("icons/check.svg").size(px(12.)).text_color(theme::on_accent()))
-                            }),
+                            .flex_1()
+                            .min_w_0()
+                            .line_height(px(18.))
+                            .text_color(if error { theme::danger() } else { theme::text_muted() })
+                            .child(status),
                     )
-                    .child(div().text_color(theme::text()).child("Check for updates automatically")),
+                    .child(button("update-go", label, kind, enabled).when(enabled, |b| {
+                        b.on_click(cx.listener(move |s, _, _, cx| if go { s.install(cx) } else { s.check_now(cx) }))
+                    })),
             )
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .line_height(px(17.))
-                    .text_color(if error { theme::danger() } else { theme::text_muted() })
-                    .child(status),
-            )
-            .when_some(action, |d, (id, text, primary, enabled)| {
-                d.child(div().flex().child(button(id, text, primary, enabled).when(enabled, |b| {
-                    b.on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if id == "update-go" { this.install(cx) } else { this.check_now(cx) }
-                        },
-                    ))
-                })))
-            })
+    }
+
+    fn changed(&self) -> bool {
+        if self.only_here { self.state.own } else { self.state.theme != Theme::default() }
     }
 }
 
-fn other_apps(this: &str) -> String {
-    let others: Vec<&str> = super::FAMILY.into_iter().filter(|a| *a != this).collect();
-    others.join(" and ")
-}
-
 impl Render for Settings {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("settings-scrim")
-            .absolute()
-            .inset_0()
-            .bg(theme::scrim())
-            .occlude()
-            .font_family(UI_FONT)
-            .text_size(px(theme::UI_SIZE))
-            .text_color(theme::text())
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)))
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut pages = vec![(Page::Look, "Look", "look")];
+        if let Some((name, icon, _)) = &self.app_page {
+            pages.push((Page::App, name, icon));
+        }
+        pages.extend([(Page::Shortcuts, "Shortcuts", "keyboard"), (Page::Updates, "Updates", "update")]);
+        let page = self.page;
+        let title = pages.iter().find(|p| p.0 == page).map_or("Settings", |p| p.1);
+
+        let sidebar = div()
+            .flex_none()
+            .w(px(158.))
+            .h_full()
+            .p(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .border_r_1()
+            .border_color(theme::border())
+            .children(pages.into_iter().enumerate().map(|(i, (to, name, glyph))| {
+                let on = to == page;
+                div()
+                    .id(("page", i))
+                    .h(px(34.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(r(9.))
+                    .cursor_pointer()
+                    .map(|d| {
+                        if on {
+                            d.bg(theme::hover()).font_weight(FontWeight::SEMIBOLD)
+                        } else {
+                            d.text_color(theme::text_muted()).hover(|s| s.bg(theme::fill()).text_color(theme::text()))
+                        }
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.page = to;
+                        s.flipped = false;
+                        cx.notify();
+                    }))
+                    .child(icon(glyph, 15., if on { theme::accent() } else { theme::text_muted() }))
+                    .child(name)
+            }))
+            .child(div().flex_1())
             .child(
                 div()
-                    .id("settings-panel")
-                    .absolute()
-                    .top(px(16.))
-                    .bottom(px(16.))
-                    .right(px(16.))
-                    .w(px(352.))
-                    .flex()
-                    .flex_col()
-                    .bg(theme::elevated())
-                    .border_1()
-                    .border_color(theme::border_strong())
-                    .rounded(px(4.))
-                    .overflow_y_scroll()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_between()
-                            .px(px(16.))
-                            .h(px(44.))
-                            .border_b_1()
-                            .border_color(theme::border())
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Settings"))
-                            .child(
-                                div()
-                                    .id("settings-close")
-                                    .size(px(30.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(3.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme::hover()))
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)))
-                                    .child(svg().path("icons/close.svg").size(px(16.)).text_color(theme::text_muted())),
-                            ),
+                    .px(px(10.))
+                    .pb(px(4.))
+                    .text_size(fs(11.5))
+                    .text_color(theme::text_faint())
+                    .child(format!("{} {}", self.app.name, Version::current())),
+            );
+
+        let head = div()
+            .flex_none()
+            .h(px(54.))
+            .pl(px(22.))
+            .pr(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(div().flex_1().text_size(fs(17.)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .when(page == Page::Look, |d| {
+                d.when(self.changed(), |d| {
+                    d.child(
+                        button("look-reset", "Reset", Kind::Quiet, true)
+                            .tooltip(tip(if self.only_here { "Look like the other apps" } else { "Back to how it came" }, None))
+                            .on_click(cx.listener(|s, _, _, cx| s.reset(cx))),
                     )
-                    .child(self.render_theme_section(cx))
-                    .when_some(self.app_section.clone(), |d, view| d.child(view))
-                    .child(self.render_update_section(cx))
-                    .child(
+                })
+                .child(self.render_scope(cx))
+            })
+            .child(
+                icon_button("settings-close", "close", false, true)
+                    .tooltip(tip("Close", Some("Esc")))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
+            );
+
+        let content = match page {
+            Page::Look => self.render_look(cx),
+            Page::App => div().children(self.app_page.as_ref().map(|p| p.2.clone())),
+            Page::Shortcuts => self.render_shortcuts(),
+            Page::Updates => self.render_updates(cx),
+        };
+
+        kit::dialog_layer(
+            "settings",
+            kit::surface()
+                .id("settings-window")
+                .flex_row()
+                .w(px(660.))
+                .h(px(440.))
+                .max_w_full()
+                .max_h_full()
+                .rounded(r(16.))
+                .overflow_hidden()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(sidebar)
+                .child(
+                    div().flex_1().min_w_0().h_full().flex().flex_col().child(head).child(
                         div()
-                            .flex_none()
-                            .px(px(16.))
-                            .py(px(12.))
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.))
-                            .text_color(theme::text_faint())
-                            .child(format!("{} {}", self.app.name, Version::current())),
+                            .id(("settings-page", page as usize))
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px(px(22.))
+                            .pb(px(18.))
+                            .child(content),
                     ),
-            )
+                ),
+        )
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)))
     }
 }

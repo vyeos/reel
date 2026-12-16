@@ -15,26 +15,14 @@ macro_rules! icons {
 
 icons!(
     "alert", "back", "camera", "check", "close", "crop", "down", "folder", "forward", "fullscreen", "fullscreen-exit",
-    "keyboard", "pause", "play", "replay", "rotate", "scissors", "settings", "speed", "swap", "volume", "volume-low", "volume-off",
+    "keyboard", "look", "pause", "play", "replay", "rotate", "scissors", "settings", "speed", "swap", "update", "volume", "volume-low", "volume-off",
     "win-close", "win-max", "win-min", "win-restore",
 );
 
-macro_rules! marks {
-    ($($size:literal),* $(,)?) => {
-        /// The app icon for the title bar: each size in pixels, and its path.
-        pub const MARKS: &[(u32, &str)] = &[$(($size, concat!("brand/mark-", $size, ".png"))),*];
-        /// The app icon in colour, rendered from `assets/brand` by `build.rs`.
-        const BRAND: &[(&str, &[u8])] = &[
-            (LOGO, include_bytes!(concat!(env!("OUT_DIR"), "/icon-512.png"))),
-            $((concat!("brand/mark-", $size, ".png"), include_bytes!(concat!(env!("OUT_DIR"), "/mark-", $size, ".png")))),*
-        ];
-    };
-}
-
-/// The whole app icon, for the empty screen.
+/// The whole app icon, for the empty screen: rendered from `assets/brand` by `build.rs`.
 pub const LOGO: &str = "brand/logo.png";
 
-marks!(16, 20, 24, 28, 32, 40, 48);
+const BRAND: &[(&str, &[u8])] = &[(LOGO, include_bytes!(concat!(env!("OUT_DIR"), "/icon-512.png")))];
 
 pub struct Assets;
 
@@ -54,6 +42,10 @@ impl AssetSource for Assets {
 }
 
 /// Fonts compiled into the binary (SIL Open Font License, see assets/fonts).
+/// Windows brings its own (see `family::look`), so it carries none.
+#[cfg(windows)]
+pub const FONTS: &[&[u8]] = &[];
+#[cfg(not(windows))]
 pub const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/BarlowSemiCondensed-Regular.ttf"),
     include_bytes!("../assets/fonts/BarlowSemiCondensed-Medium.ttf"),

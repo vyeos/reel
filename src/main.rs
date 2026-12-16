@@ -2,11 +2,14 @@
 //!
 //! - [`engine`]: playback, one native backend per OS (Media Foundation,
 //!   AVFoundation, GStreamer) behind one API
-//! - [`player`]: the GPUI view (title bar, stage, controls, menus, shortcuts)
+//! - [`player`]: the player itself: what is open, and what keys and the pointer do
+//! - [`ui`]: everything that draws, one file per region of the window
+//! - [`keys`]: the actions and their keys
 //! - [`clip`]: saving a range of the file as a new clip, or trimming it
-//! - [`theme`]: colors and fonts, from the theme in use
-//! - [`prefs`]: Reel's own settings (seek step), shown in the Settings panel
-//! - [`family`]: what Reel shares with Still and Leaf: themes, updates, the Settings panel
+//! - [`crop`]: crop geometry; [`frame`]: saving a frame as a picture; [`times`]: times as text
+//! - [`theme`]: the shared look, and Reel's own colors and sizes
+//! - [`prefs`]: Reel's own settings (seek step), a page of the Settings window
+//! - [`family`]: what Reel shares with Still and Leaf: the look, the widgets, Settings, updates
 //! - [`platform`]: app id, macOS menu bar and Dock icon, "Open with" paths
 //! - [`assets`]: embedded icons and fonts
 
@@ -17,12 +20,16 @@ mod assets;
 mod clip;
 mod crop;
 mod engine;
+#[allow(dead_code)] // Shared with the other apps: Reel uses most of it.
 mod family;
-mod info;
 mod platform;
+mod frame;
+mod keys;
 mod player;
 mod prefs;
 mod theme;
+mod times;
+mod ui;
 
 use std::path::PathBuf;
 
@@ -56,9 +63,9 @@ fn main() {
         {
             eprintln!("reel: could not load the bundled fonts: {err}");
         }
-        player::bind_keys(cx);
+        keys::bind_keys(cx);
         platform::init(cx);
-        cx.on_action(|_: &player::Quit, cx| cx.quit());
+        cx.on_action(|_: &keys::Quit, cx| cx.quit());
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -72,7 +79,7 @@ fn main() {
             titlebar: Some(TitlebarOptions {
                 title: Some("Reel".into()),
                 appears_transparent: true,
-                traffic_light_position: Some(point(px(13.), px(13.))),
+                traffic_light_position: Some(point(px(13.), px(15.))),
             }),
             window_min_size: Some(size(px(560.), px(360.))),
             app_id: Some(platform::APP_ID.into()),
