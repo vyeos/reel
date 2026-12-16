@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{prelude::*, *};
 
+use crate::assets::MARKS;
 use crate::clip;
 use crate::info;
 use crate::crop::{self, Aspect, Handle, Rect, Region};
@@ -2443,7 +2444,7 @@ impl Player {
                 .flex()
                 .items_center()
             .child(
-                // The oversized Reel mark as quiet texture, at the column's right.
+                // The app icon, at the column's right.
                 div()
                     .absolute()
                     .top_0()
@@ -2451,7 +2452,7 @@ impl Player {
                     .right_0()
                     .flex()
                     .items_center()
-                    .child(svg().path("icons/reel.svg").size(px(240.)).text_color(theme::hover())),
+                    .child(img(crate::assets::LOGO).size(px(240.))),
             )
             .child(
                 div()
@@ -2645,8 +2646,16 @@ impl Player {
 
 // ----- small building blocks -------------------------------------------------
 
+/// The app icon beside the title, 16 px, drawn for the display's scale so it
+/// stays sharp.
 fn brand_mark() -> impl IntoElement {
-    svg().flex_none().path("icons/reel.svg").size(px(15.)).text_color(theme::accent())
+    img(|window: &mut Window, cx: &mut App| {
+        let wanted = 16. * window.scale_factor();
+        let (_, path) = MARKS.iter().find(|(size, _)| *size as f32 >= wanted - 0.5).or(MARKS.last())?;
+        window.use_asset::<ImgResourceLoader>(&Resource::Embedded((*path).into()), cx)
+    })
+    .flex_none()
+    .size(px(16.))
 }
 
 /// Small label in tracked capitals. GPUI has no letter spacing, so each letter is its own box.

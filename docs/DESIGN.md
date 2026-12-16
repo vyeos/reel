@@ -78,15 +78,16 @@ Material or similar: the house look relies on these rules.
   lines on whole or half pixels.
 - Play is an outlined triangle. Pause is two plain lines. Skip is two
   outlined triangles.
-- The large decorative icon on the empty screen is the reel mark at 240 px,
-  in a faint color and centered vertically.
 - Colors come from the element (`text_color`), never from the SVG.
 - The window caption buttons (minimize, maximize, close) are thinner still
   (1 px) and follow the platform's look.
-- The app icon and brand mark are the one filled shape: a film reel punched
-  out of one disc (`assets/brand/logo.svg`, and `icons/reel.svg` at 15 px
-  in the accent). Still and Leaf share the same charcoal tile and flat
-  style: a sun on still water, and a leaf split by its midrib.
+- The app icon (`assets/brand/logo.svg`) is the one place with gradients and
+  depth: the same reel in metal, with a white hub and the wound film showing
+  through its holes, lit from above on a dark tile. Still and Leaf are drawn
+  the same way: a glass sun on still water, and a folded leaf.
+  `logo-small.svg` is a simpler drawing for 16–32 px. The same icon is the mark
+  in the title bar, at 16 px, and fills the empty screen beside the text, at
+  240 px. Both are rendered from the SVGs by `build.rs`.
 
 ## Color
 
