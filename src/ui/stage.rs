@@ -49,7 +49,7 @@ impl Player {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
-            // With no picture to show, the window's own material.
+            // With no picture to show, the window's own background.
             .when(!matches!(self.snap.status, Status::Idle | Status::Error(_)), |d| d.bg(theme::stage()))
             .on_mouse_down(
                 MouseButton::Left,

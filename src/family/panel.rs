@@ -11,7 +11,8 @@ use std::time::Duration;
 use gpui::{prelude::*, *};
 
 use super::AppInfo;
-use super::file::{self, Bars, Choice, Corners, DARK, Edit, LIGHT, Material, State, Theme};
+use super::file::{self, Bars, Choice, Corners, DARK, Edit, LIGHT, State, Theme};
+use super::fonts::{FontEvent, FontList};
 use super::kit::{self, Kind, button, heading, icon, icon_button, keys, segment, segments, tip, toggle};
 use super::look::{self as theme, fs, r};
 use super::update::{self, Install, Prepared, Version};
@@ -73,6 +74,8 @@ pub struct Settings {
     /// The automatic-updates switch was just flipped (its knob slides).
     flipped: bool,
     install: Install,
+    /// The list of fonts, while it is open, and which of the two it is for.
+    fonts: Option<(&'static str, Entity<FontList>, Subscription)>,
     /// The theme file couldn't be written.
     error: Option<SharedString>,
     /// Changes not in the file yet, and whether they are being written. The
@@ -106,6 +109,7 @@ impl Settings {
             auto_update: update::auto_enabled(),
             flipped: false,
             install: Install::detect(),
+            fonts: None,
             error: None,
             pending: Vec::new(),
             writing: false,
@@ -135,8 +139,15 @@ impl Settings {
             self.page = page;
             self.flipped = false;
         }
+        self.fonts = None;
         cx.notify();
         !close
+    }
+
+    /// Letters go to the search in the list of fonts: the app's own
+    /// single-key shortcuts have to wait.
+    pub fn typing(&self) -> bool {
+        self.fonts.is_some()
     }
 
     pub fn page(&self) -> Page {
@@ -157,7 +168,7 @@ impl Settings {
                     continue;
                 }
                 let now = bg.spawn(async { file::stamp() }).await;
-                // Windows' transparency and animation switches count too.
+                // Windows' animation switch counts too.
                 let system = this.update(cx, |_, cx| {
                     if theme::look_at_system() {
                         cx.refresh_windows();
@@ -455,7 +466,7 @@ impl Settings {
         }))
     }
 
-    fn render_look(&self, cx: &mut Context<Self>) -> Div {
+    fn render_look(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = &self.state.theme;
         let backdrop = (t.background, t.foreground);
         let backdrops = segments().children([("Dark", DARK), ("Light", LIGHT)].into_iter().enumerate().map(
@@ -496,22 +507,82 @@ impl Settings {
             .flex_col()
             .child(row("Background", None, true, backdrops))
             .child(row("Accent", None, false, div().flex().gap(px(2.)).children(accents)))
-            .when(cfg!(windows), |d| {
-                let off = !theme::transparency() && t.material != Material::Solid;
-                let about = off.then(|| "Windows' transparency is off".into());
-                d.child(row("Material", about, false, self.choice::<Material>("material", t.material, cx)))
-            })
             .child(row("Corners", None, false, self.choice::<Corners>("corners", t.corners, cx)))
             .child(row("Controls", None, false, self.choice::<Bars>("bars", t.bars, cx)))
+            .child(self.font_row("font", "Font", &t.font, theme::ui_font(), window, cx))
+            .child(self.font_row("mono_font", "Font for numbers and keys", &t.mono_font, theme::mono_font(), window, cx))
             .child(row(
                 "Theme file",
-                Some("Fonts, text size and any color".into()),
+                Some("Text size and any color".into()),
                 false,
                 button("theme-file", "Show file", Kind::Plain, true).on_click(cx.listener(|s, _, _, cx| s.show_file(cx))),
             ))
             .when_some(self.error.clone(), |d, error| {
                 d.child(div().pt(px(6.)).text_size(fs(12.)).text_color(theme::danger()).child(error))
             })
+    }
+
+    /// A font: a button with its name in its own letters, which opens the list.
+    /// `chosen` is what the theme file has, `used` what is drawn with.
+    fn font_row(
+        &self,
+        key: &'static str,
+        name: &'static str,
+        chosen: &str,
+        used: SharedString,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let missing = !chosen.is_empty() && !used.eq_ignore_ascii_case(chosen);
+        let about = missing.then(|| format!("{chosen} isn't installed").into());
+        let list = self.fonts_in(window, cx).filter(|f| f.0 == key).map(|f| f.1.clone());
+        let open = list.is_some();
+        let control = div()
+            .id(key)
+            .w(px(230.))
+            .h(px(30.))
+            .pl(px(12.))
+            .pr(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(r(9.))
+            .bg(if open { theme::active() } else { theme::fill() })
+            .border_1()
+            .border_color(theme::border())
+            .cursor_pointer()
+            .when(!open, |d| d.hover(|s| s.bg(theme::hover())))
+            .child(kit::one_line(used.clone()).flex_1().font_family(used))
+            .child(icon("down", 12., theme::text_faint()))
+            .on_click(cx.listener(move |s, _, window, cx| s.open_fonts(key, window, cx)));
+        let control = div()
+            .relative()
+            .child(control)
+            // Upward: the fonts are near the bottom, where there is no room for it.
+            .children(list.map(|list| kit::popover(Corner::TopRight, Corner::BottomRight, list)));
+        row(name, about, false, control)
+    }
+
+    /// The list of fonts, in the window it was opened in: Leaf shows the same
+    /// Settings in all of its windows.
+    fn fonts_in(&self, window: &Window, cx: &App) -> Option<&(&'static str, Entity<FontList>, Subscription)> {
+        self.fonts.as_ref().filter(|f| f.1.read(cx).is_in(window))
+    }
+
+    fn open_fonts(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let mono = key == "mono_font";
+        let t = &self.state.theme;
+        let chosen = if mono { t.mono_font.clone() } else { t.font.clone() };
+        let list = cx.new(|cx| FontList::new(&chosen, mono, window, cx));
+        let events = cx.subscribe(&list, move |s, _, event, cx| match event {
+            FontEvent::Picked(font) => s.set(&[(key, font.clone())], cx),
+            FontEvent::Closed => {
+                s.fonts = None;
+                cx.notify();
+            }
+        });
+        self.fonts = Some((key, list, events));
+        cx.notify();
     }
 
     /// Who a change is for, at the top of the Look page.
@@ -615,7 +686,8 @@ impl Settings {
 }
 
 impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let fonts = self.fonts_in(window, cx).map(|f| f.1.clone());
         let mut pages = vec![(Page::Look, "Look", "look")];
         if let Some((name, icon, _)) = &self.app_page {
             pages.push((Page::App, name, icon));
@@ -696,7 +768,7 @@ impl Render for Settings {
             );
 
         let content = match page {
-            Page::Look => self.render_look(cx),
+            Page::Look => self.render_look(window, cx),
             Page::App => div().children(self.app_page.as_ref().map(|p| p.2.clone())),
             Page::Shortcuts => self.render_shortcuts(),
             Page::Updates => self.render_updates(cx),
@@ -729,5 +801,11 @@ impl Render for Settings {
                 ),
         )
         .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)))
+        .children(fonts.map(|list| {
+            kit::dismiss_layer().on_any_mouse_down(move |_, window, cx| {
+                cx.stop_propagation();
+                list.update(cx, |list, cx| list.close(window, cx));
+            })
+        }))
     }
 }

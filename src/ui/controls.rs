@@ -91,7 +91,7 @@ impl Player {
     fn render_transport(&self, ready: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let step = self.playback.read(cx).seek;
         let (name, label) = if self.snap.ended {
-            ("replay", "Play again")
+            ("rotate-ccw", "Play again")
         } else if self.playing() {
             ("pause", "Pause")
         } else {

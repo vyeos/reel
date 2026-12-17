@@ -43,8 +43,10 @@ impl Render for Player {
         let bar = !self.floating() && !matches!(self.snap.status, Status::Idle);
         let this = cx.entity().downgrade();
 
+        let searching = self.settings_open && self.settings.read(cx).typing();
         kit::window_root("player", window)
-            .key_context("Player")
+            // Letters typed into the search in Settings aren't shortcuts.
+            .key_context(if searching { "Searching" } else { "Player" })
             .when(hide_cursor, |d| d.cursor(CursorStyle::None))
             .on_action(cx.listener(|this, _: &Open, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle_play(cx)))

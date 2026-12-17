@@ -5,10 +5,10 @@
 //! ```toml
 //! [look]                    # every app
 //! background = "#141417"
-//! material = "mica"
+//! corners = "soft"
 //!
 //! [leaf]                    # only what is different in Leaf
-//! material = "solid"
+//! corners = "round"
 //! ```
 //!
 //! Only a small part of TOML is read: `[section]` headers and `key = value`
@@ -25,18 +25,6 @@ pub enum Corners {
     Sharp,
     Soft,
     Round,
-}
-
-/// What the window is made of behind the bars, the sidebar and the empty screen.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Material {
-    /// The wallpaper's colors, faintly.
-    Mica,
-    /// More of them.
-    MicaAlt,
-    /// What is behind the window, blurred.
-    Acrylic,
-    Solid,
 }
 
 /// How the controls sit in the window.
@@ -67,15 +55,6 @@ impl Choice for Corners {
         &[(Self::Sharp, "sharp", "Sharp"), (Self::Soft, "soft", "Soft"), (Self::Round, "round", "Round")];
 }
 
-impl Choice for Material {
-    const ALL: &'static [(Self, &'static str, &'static str)] = &[
-        (Self::Mica, "mica", "Mica"),
-        (Self::MicaAlt, "mica-alt", "Mica Alt"),
-        (Self::Acrylic, "acrylic", "Acrylic"),
-        (Self::Solid, "solid", "Solid"),
-    ];
-}
-
 impl Choice for Bars {
     const ALL: &'static [(Self, &'static str, &'static str)] =
         &[(Self::Islands, "islands", "Islands"), (Self::Bar, "bar", "One bar")];
@@ -99,7 +78,6 @@ pub struct Theme {
     /// Percent, 80 to 130.
     pub text_size: u32,
     pub corners: Corners,
-    pub material: Material,
     pub bars: Bars,
 }
 
@@ -113,7 +91,6 @@ impl Default for Theme {
             mono_font: String::new(),
             text_size: 100,
             corners: Corners::Soft,
-            material: Material::Mica,
             bars: Bars::Islands,
         }
     }
@@ -121,7 +98,7 @@ impl Default for Theme {
 
 impl Theme {
     /// Every key and its value, as the file spells them.
-    pub fn entries(&self) -> [(&'static str, String); 9] {
+    pub fn entries(&self) -> [(&'static str, String); 8] {
         [
             ("background", hex(self.background)),
             ("foreground", hex(self.foreground)),
@@ -130,7 +107,6 @@ impl Theme {
             ("mono_font", self.mono_font.clone()),
             ("text_size", self.text_size.to_string()),
             ("corners", self.corners.id().into()),
-            ("material", self.material.id().into()),
             ("bars", self.bars.id().into()),
         ]
     }
@@ -147,7 +123,6 @@ impl Theme {
             "mono_font" => self.mono_font = value.to_string(),
             "text_size" => self.text_size = value.parse().map_or(self.text_size, |v: u32| v.clamp(80, 130)),
             "corners" => self.corners = Choice::parse(value).unwrap_or(self.corners),
-            "material" => self.material = Choice::parse(value).unwrap_or(self.material),
             "bars" => self.bars = Choice::parse(value).unwrap_or(self.bars),
             _ => {}
         }
@@ -235,7 +210,6 @@ const TEMPLATE: &str = r##"# The look of Still, Reel and Leaf. Edit freely: open
 background = "#141417"
 foreground = "#fafafa"   # every grey, border and fill is mixed from these two
 accent = ""              # "" = each app's own
-material = "mica"        # mica, mica-alt, acrylic, solid (Windows 11; solid elsewhere)
 corners = "soft"         # sharp, soft, round
 bars = "islands"         # islands, bar
 font = ""                # "" = Segoe UI Variable on Windows
@@ -245,7 +219,7 @@ text_size = 100          # percent, 80 to 130
 # To change one app only, give it a section with just what differs:
 #
 # [leaf]
-# material = "solid"
+# corners = "round"
 "##;
 
 fn section_of(line: &str) -> Option<&str> {
@@ -383,12 +357,12 @@ mod tests {
 
     #[test]
     fn an_app_changes_only_what_it_names() {
-        let text = "[look]\naccent = \"#112233\" # mine\ncorners = \"round\"\n[leaf]\nmaterial = \"solid\"\naccent = \"\"\n";
+        let text = "[look]\naccent = \"#112233\" # mine\ncorners = \"round\"\n[leaf]\nbars = \"bar\"\naccent = \"\"\n";
         let leaf = State::parse(text, "leaf");
-        assert_eq!((leaf.theme.accent, leaf.theme.material, leaf.theme.corners), (None, Material::Solid, Corners::Round));
+        assert_eq!((leaf.theme.accent, leaf.theme.bars, leaf.theme.corners), (None, Bars::Bar, Corners::Round));
         assert!(leaf.own);
         let still = State::parse(text, "still");
-        assert_eq!((still.theme.accent, still.theme.material), (Some(0x112233), Material::Mica));
+        assert_eq!((still.theme.accent, still.theme.bars), (Some(0x112233), Bars::Islands));
         assert!(!still.own);
     }
 
@@ -407,11 +381,11 @@ mod tests {
         let text = apply(&text, &set("look", "accent", "#aabbcc"));
         assert!(text.contains("accent = \"#aabbcc\"              # \"\" = each app's own"), "{text}");
 
-        let text = apply(&text, &set("leaf", "material", "solid"));
+        let text = apply(&text, &set("leaf", "font", "Georgia"));
         let text = apply(&text, &set("leaf", "text_size", "110"));
-        assert!(text.ends_with("\n[leaf]\nmaterial = \"solid\"\ntext_size = 110\n"), "{text}");
-        assert_eq!(State::parse(&text, "leaf").theme.material, Material::Solid);
-        assert_eq!(State::parse(&text, "reel").theme.material, Material::Mica);
+        assert!(text.ends_with("\n[leaf]\nfont = \"Georgia\"\ntext_size = 110\n"), "{text}");
+        assert_eq!(State::parse(&text, "leaf").theme.font, "Georgia");
+        assert_eq!(State::parse(&text, "reel").theme.font, "");
 
         let text = apply(&text, &Edit::Clear { section: "leaf" });
         assert!(!State::parse(&text, "leaf").own);

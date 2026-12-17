@@ -63,6 +63,7 @@ fn main() {
         {
             eprintln!("reel: could not load the bundled fonts: {err}");
         }
+        family::bind_keys(cx);
         keys::bind_keys(cx);
         platform::init(cx);
         cx.on_action(|_: &keys::Quit, cx| cx.quit());

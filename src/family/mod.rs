@@ -7,12 +7,19 @@
 //! [`AppInfo`].
 //!
 //! - [`file`]: `theme.toml`, the one theme file every app reads
-//! - [`look`]: the colors, corners, fonts and window material worked out from it
+//! - [`look`]: the colors, corners and fonts worked out from it
 //! - [`kit`]: the building blocks every app draws with (docs/DESIGN.md)
+//! - [`icons`]: the icons, one set for every app
+//! - [`input`]: a text box
 //! - [`panel`]: the Settings window, and the title bar's update button
+//! - [`fonts`]: the list of fonts it opens
 //! - [`update`]: finding, downloading and installing a newer release
 
 pub mod file;
+mod fonts;
+pub mod icons;
+#[allow(dead_code)] // Not every app has text boxes of its own.
+pub mod input;
 #[allow(dead_code)] // Not every app draws with all of it.
 pub mod kit;
 pub mod look;
@@ -32,6 +39,12 @@ pub struct AppInfo {
     pub repo: &'static str,
     /// The app's own accent (docs/DESIGN.md), used unless the theme file sets one.
     pub accent: u32,
+}
+
+/// The keys of what is in here. Call it once, as the app starts.
+pub fn bind_keys(cx: &mut gpui::App) {
+    input::bind_input_keys(cx);
+    fonts::bind_keys(cx);
 }
 
 /// The folder the apps share:

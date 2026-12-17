@@ -5,19 +5,7 @@ use std::borrow::Cow;
 use anyhow::Result;
 use gpui::{AssetSource, SharedString};
 
-macro_rules! icons {
-    ($($name:literal),* $(,)?) => {
-        const ICONS: &[(&str, &[u8])] = &[
-            $((concat!("icons/", $name, ".svg"), include_bytes!(concat!("../assets/icons/", $name, ".svg")))),*
-        ];
-    };
-}
-
-icons!(
-    "alert", "back", "camera", "check", "close", "crop", "down", "folder", "forward", "fullscreen", "fullscreen-exit",
-    "keyboard", "look", "pause", "play", "replay", "rotate", "scissors", "settings", "speed", "swap", "update", "volume", "volume-low", "volume-off",
-    "win-close", "win-max", "win-min", "win-restore",
-);
+use crate::family::icons::ICONS;
 
 /// The whole app icon, for the empty screen: rendered from `assets/brand` by `build.rs`.
 pub const LOGO: &str = "brand/logo.png";

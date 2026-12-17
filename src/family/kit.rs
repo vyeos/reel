@@ -29,10 +29,10 @@ pub fn dock_room() -> f32 {
 
 // The window
 
-/// The window's root: its material, font and text color. Key context, actions
+/// The window's root: its background, font and text color. Key context, actions
 /// and the regions go on top of it.
 pub fn window_root(id: &'static str, window: &Window) -> Stateful<Div> {
-    theme::apply_material(window);
+    theme::match_frame(window);
     div()
         .id(id)
         .relative()
@@ -65,6 +65,8 @@ pub fn titlebar(
         || (cfg!(target_os = "linux") && matches!(window.window_decorations(), Decorations::Client { .. }));
     let manual = !cfg!(windows) && own_buttons;
 
+    // Like the other buttons in the bar, but the whole height of it takes the
+    // click, and the last one reaches into the window's corner.
     let caption = |id: &'static str, name: &'static str, area: WindowControlArea| {
         let closes = area == WindowControlArea::Close;
         div()
@@ -72,12 +74,11 @@ pub fn titlebar(
             .group(id)
             .flex()
             .items_center()
-            .justify_center()
-            .w(px(46.))
+            .pl(px(2.))
+            .when(closes, |d| d.pr(px(8.)))
             .h_full()
             .occlude()
             .window_control_area(area)
-            .hover(move |s| s.bg(if closes { theme::close_hover() } else { theme::hover() }))
             .when(manual, |d| {
                 d.on_click(move |_, window, cx| match area {
                     WindowControlArea::Min => window.minimize_window(),
@@ -87,8 +88,17 @@ pub fn titlebar(
                 })
             })
             .child(
-                icon(name, 16., theme::text_muted())
-                    .group_hover(id, move |s| s.text_color(if closes { gpui::white() } else { theme::text() })),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(30.))
+                    .rounded(r(9.))
+                    .group_hover(id, move |s| s.bg(if closes { theme::danger() } else { theme::hover() }))
+                    .child(
+                        icon(name, 16., theme::text_muted())
+                            .group_hover(id, move |s| s.text_color(if closes { theme::on_danger() } else { theme::text() })),
+                    ),
             )
     };
 
@@ -131,7 +141,7 @@ pub fn titlebar(
                     .h_full()
                     .child(caption("cap-min", "win-min", WindowControlArea::Min))
                     .child(caption("cap-max", max, WindowControlArea::Max))
-                    .child(caption("cap-close", "win-close", WindowControlArea::Close)),
+                    .child(caption("cap-close", "close", WindowControlArea::Close)),
             )
         })
 }
