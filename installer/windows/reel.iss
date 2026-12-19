@@ -1,7 +1,7 @@
 ; Inno Setup script for Reel's Windows installer (reel-windows-x64-setup.exe).
 ; The release workflow compiles it with Inno Setup 6:
 ;
-;   ISCC.exe /DAppVersion=0.1.0 /DSourceDir=<folder with reel.exe>
+;   ISCC.exe /DAppVersion=0.1.0 /DSourceDir=<folder with reel.exe, JetBrainsMono-LICENSE>
 ;            /DIconFile=<reel.ico> /DOutputDir=<folder> reel.iss
 ;
 ; It installs for the current user by default (no admin rights), into
@@ -56,6 +56,7 @@ Name: desktopicon; Description: "Create a &desktop shortcut"; GroupDescription: 
 
 [Files]
 Source: "{#SourceDir}\reel.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\JetBrainsMono-LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Reel was called Ember before 0.2.0. The same AppId makes this an upgrade of
 ; an Ember install, in its folder; clear what only the old name used.

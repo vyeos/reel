@@ -20,6 +20,8 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$binary" "$app/Contents/MacOS/reel"
+cp assets/fonts/LICENSE-JETBRAINS-MONO.txt "$app/Contents/Resources/JetBrainsMono-LICENSE"
+cp assets/fonts/LICENSE-BARLOW.txt "$app/Contents/Resources/Barlow-LICENSE"
 
 iconset=$(mktemp -d)/Reel.iconset
 mkdir -p "$iconset"

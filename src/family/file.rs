@@ -213,7 +213,7 @@ accent = ""              # "" = each app's own
 corners = "soft"         # sharp, soft, round
 bars = "islands"         # islands, bar
 font = ""                # "" = Segoe UI Variable on Windows
-mono_font = ""           # "" = Cascadia Mono on Windows
+mono_font = ""           # "" = JetBrains Mono
 text_size = 100          # percent, 80 to 130
 
 # To change one app only, give it a section with just what differs:

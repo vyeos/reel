@@ -34,6 +34,14 @@ contents:
     dst: /usr/bin/reel
     file_info:
       mode: 0755
+  - src: assets/fonts/LICENSE-JETBRAINS-MONO.txt
+    dst: /usr/share/doc/reel/JetBrainsMono-LICENSE
+    file_info:
+      mode: 0644
+  - src: assets/fonts/LICENSE-BARLOW.txt
+    dst: /usr/share/doc/reel/Barlow-LICENSE
+    file_info:
+      mode: 0644
   - src: assets/linux/reel.desktop
     dst: /usr/share/applications/reel.desktop
     file_info:

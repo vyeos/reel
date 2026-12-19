@@ -221,6 +221,8 @@ fn real(mut names: Vec<String>, cx: &App) -> Vec<SharedString> {
     let gone: Vec<&str> = same.skip(1).copied().collect();
     names.retain(|n| !n.starts_with(['.', '@']) && !gone.contains(&n.as_str()));
     names.sort_by_key(|n| n.to_lowercase());
+    // The apps' own, when it is installed too.
+    names.dedup();
     names.into_iter().map(SharedString::from).collect()
 }
 

@@ -88,8 +88,8 @@ backends build in CI but haven't had much real-world use yet; issues welcome.
 [DESIGN.md](docs/DESIGN.md) has the design rules and
 [RELEASE.md](docs/RELEASE.md) how releases are built.
 
-Reel is MIT licensed, and its icons are its own. On Windows it uses the
-system's fonts; on macOS and Linux it bundles
-[Barlow Semi Condensed](https://github.com/jpt/barlow) and
-[Azeret Mono](https://github.com/displaay/azeret), both under the SIL Open Font
+Reel is MIT licensed, and its icons are its own. It bundles
+[JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) and, on macOS and
+Linux, [Barlow Semi Condensed](https://github.com/jpt/barlow) (on Windows it uses
+the system's Segoe UI Variable), both under the SIL Open Font
 License (see `assets/fonts`).

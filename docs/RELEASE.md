@@ -83,7 +83,7 @@ tags.
 
 **Windows** (`windows-latest`)
 - `cargo build --release --locked`.
-- Portable zip of the exe.
+- Portable zip of the exe and `JetBrainsMono-LICENSE`.
 - Downloads a pinned Inno Setup version, compiles the `.iss` with the
   version, the exe folder and the `.ico` that `build.rs` made.
 - Installs with `scripts/install.ps1 -Installer <file>`, checks the exe, the

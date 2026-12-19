@@ -50,7 +50,7 @@ accent = ""              # "" = each app's own
 corners = "soft"         # sharp, soft, round
 bars = "islands"         # islands, bar
 font = ""                # "" = Segoe UI Variable on Windows
-mono_font = ""           # "" = Cascadia Mono on Windows
+mono_font = ""           # "" = JetBrains Mono
 text_size = 100          # percent, 80 to 130
 
 [reel]                   # only what is different in Reel
@@ -98,10 +98,10 @@ behind it and plain text.
 | Page or dialog title | 16–17 | SemiBold |
 | Empty screen headline | 22 | SemiBold |
 
-- Windows' own Segoe UI Variable and Cascadia Mono, as in Hull, until other
-  fonts are chosen in Settings. macOS and Linux get the
-  bundled Barlow Semi Condensed and Azeret Mono (`assets/fonts`, SIL Open Font
-  License).
+- Windows' own Segoe UI Variable, and JetBrains Mono for numbers and keys, as in
+  Hull, until other fonts are chosen in Settings. macOS and Linux get Barlow Semi
+  Condensed for Segoe. The apps carry JetBrains Mono and Barlow (`assets/fonts`,
+  SIL Open Font License).
 - Every size goes through `fs()`, which applies the theme's text size.
 - Sentence case everywhere. Short, plain copy: "Open a video". An error says
   what happened and stops.

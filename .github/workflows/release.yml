@@ -44,6 +44,7 @@ jobs:
         run: |
           New-Item -ItemType Directory dist\reel | Out-Null
           Copy-Item target\release\reel.exe dist\reel\
+          Copy-Item assets\fonts\LICENSE-JETBRAINS-MONO.txt dist\reel\JetBrainsMono-LICENSE
           Compress-Archive -Path dist\reel\* -DestinationPath dist\reel-windows-x64.zip
 
       - name: Installer
@@ -117,6 +118,8 @@ jobs:
           nfpm package -f installer/linux/nfpm.yaml -p deb -t dist/reel-linux-x64.deb
           nfpm package -f installer/linux/nfpm.yaml -p rpm -t dist/reel-linux-x64.rpm
           install -m755 target/release/reel dist/reel/reel
+          install -m644 assets/fonts/LICENSE-JETBRAINS-MONO.txt dist/reel/JetBrainsMono-LICENSE
+          install -m644 assets/fonts/LICENSE-BARLOW.txt dist/reel/Barlow-LICENSE
           install -m644 assets/linux/reel.desktop dist/reel/reel.desktop
           install -m644 assets/brand/logo.svg dist/reel/reel.svg
           tar -czf dist/reel-linux-x64.tar.gz -C dist reel

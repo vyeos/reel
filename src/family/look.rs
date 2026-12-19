@@ -27,23 +27,20 @@ struct Look {
 thread_local! {
     // Read on every paint, written when the theme changes: the UI thread's own copy.
     static LOOK: Cell<Look> = Cell::new(Look::new(&Theme::default(), 0x7c8cff));
-    static FONTS: RefCell<(SharedString, SharedString)> = RefCell::new((FALLBACK_UI.into(), FALLBACK_MONO.into()));
+    static FONTS: RefCell<(SharedString, SharedString)> = RefCell::new((FALLBACK_UI.into(), OWN_MONO.into()));
     /// The app's own accent, whatever the file says.
     static OWN_ACCENT: Cell<u32> = const { Cell::new(0x7c8cff) };
     static STILL: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Windows comes with these; elsewhere the apps carry their own.
+/// Windows comes with these; elsewhere the apps carry one (`assets/fonts`).
 #[cfg(windows)]
 const UI_FONTS: &[&str] = &["Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI"];
-#[cfg(windows)]
-const MONO_FONTS: &[&str] = &["Cascadia Mono", "Consolas"];
 #[cfg(not(windows))]
 const UI_FONTS: &[&str] = &[FALLBACK_UI];
-#[cfg(not(windows))]
-const MONO_FONTS: &[&str] = &[FALLBACK_MONO];
 const FALLBACK_UI: &str = if cfg!(windows) { "Segoe UI" } else { "Barlow Semi Condensed" };
-const FALLBACK_MONO: &str = if cfg!(windows) { "Consolas" } else { "Azeret Mono" };
+/// The apps carry this one on every system, and Hull does too.
+const OWN_MONO: &str = "JetBrains Mono";
 
 impl Look {
     fn new(theme: &Theme, app_accent: u32) -> Look {
@@ -92,8 +89,10 @@ fn chosen(name: &str, installed: &[String]) -> Option<SharedString> {
 
 /// The font used when the theme names none: the same in every app, and Hull's.
 pub fn own_font(mono: bool, installed: &[String]) -> SharedString {
-    let (names, last) = if mono { (MONO_FONTS, FALLBACK_MONO) } else { (UI_FONTS, FALLBACK_UI) };
-    names.iter().find_map(|name| chosen(name, installed)).unwrap_or_else(|| last.into())
+    if mono {
+        return OWN_MONO.into();
+    }
+    UI_FONTS.iter().find_map(|name| chosen(name, installed)).unwrap_or_else(|| FALLBACK_UI.into())
 }
 
 /// Reads the system's animation switch again; returns whether it changed.
