@@ -7,9 +7,10 @@
 //!
 //! Frames come from an `AVPlayerItemVideoOutput` that asks for BGRA buffers at
 //! the size the video is shown at, so AVFoundation does the scaling on the GPU
-//! and only that many pixels are copied out.
+//! and only that many pixels are copied out. They come the way the video is
+//! stored: turning sideways ones upright and cropping happen in that copy.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -19,11 +20,12 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_av_foundation::{
-    AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput,
-    AVPlayerTimeControlStatus,
+    AVAsset, AVAssetReader, AVAssetReaderTrackOutput, AVAssetTrack, AVMediaCharacteristicAudible, AVMediaTypeAudio,
+    AVMediaTypeVideo, AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemTrack,
+    AVPlayerItemVideoOutput, AVPlayerTimeControlStatus, AVURLAsset,
 };
 use objc2_core_foundation::CFString;
-use objc2_core_media::{CMTime, kCMTimePositiveInfinity, kCMTimeZero};
+use objc2_core_media::{CMTime, CMTimeRange, kCMTimePositiveInfinity, kCMTimeZero};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
     CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
@@ -31,11 +33,17 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 
-use super::{Command, Shared, Snapshot, Status, copy_rotated, output_size};
+use super::subtitles::Subtitles;
+use super::{Command, Frame, Shared, Snapshot, Status, UNSEEN_INTERVAL, copy_rotated, cropped_size, output_size};
+use crate::crop::Region;
 
 const PLAYING_TICK: Duration = Duration::from_millis(8);
-const PAUSED_TICK: Duration = Duration::from_millis(40);
+/// With nothing going on. Commands don't wait for it (see `Engine::kicked`).
 const IDLE_TICK: Duration = Duration::from_millis(250);
+/// How long after a command or a seek its result is looked for at the playing rate.
+const SETTLE: Duration = Duration::from_millis(600);
+/// Exact seeks that take longer than this show the keyframe before first.
+const SLOW_SEEK: Duration = Duration::from_millis(150);
 
 pub(crate) struct Backend {
     shared: Arc<Shared>,
@@ -46,6 +54,16 @@ pub(crate) struct Backend {
     output: Option<Retained<AVPlayerItemVideoOutput>>,
     /// Size the current output was created for.
     output_dims: (u32, u32),
+    path: PathBuf,
+    /// Where to start once the file is understood.
+    start_at: Option<f64>,
+    /// Frames are not to be shown yet: the file is still going to where it starts.
+    held: bool,
+    /// The turn the file asks for, clockwise.
+    own_turn: u16,
+    /// Part of the picture that is shown, as it plays (upright).
+    crop: Option<Region>,
+    subtitles: Subtitles,
     /// Newest buffer, kept while paused so a rotation can be redrawn. Let go
     /// while playing, where the next one comes a frame later anyway: holding
     /// it keeps one more of AVFoundation's frame buffers out of its pool.
@@ -54,7 +72,14 @@ pub(crate) struct Backend {
     snapshot: Snapshot,
     rate: f32,
     pending_seek: Option<(f64, bool)>,
+    /// A keyframe is being shown on the way to this moment.
+    refine: Option<f64>,
     seeking: Arc<AtomicBool>,
+    /// When the exact seek in flight began, and how long the last one took.
+    exact_since: Option<Instant>,
+    exact_took: Duration,
+    busy_until: Instant,
+    last_frame: Instant,
     viewport: (u32, u32),
     rotation: u16,
     redraw: bool,
@@ -62,7 +87,7 @@ pub(crate) struct Backend {
 }
 
 impl Backend {
-    pub(crate) fn new(shared: Arc<Shared>, wake: flume::Sender<()>) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>, wake: flume::Sender<()>, kick: flume::Sender<()>) -> Self {
         let mtm = MainThreadMarker::new().expect("the macOS media engine must be created on the main thread");
         let player = unsafe { AVPlayer::new(mtm) };
         unsafe { player.setActionAtItemEnd(AVPlayerActionAtItemEnd::Pause) };
@@ -74,12 +99,25 @@ impl Backend {
             item: None,
             output: None,
             output_dims: (0, 0),
+            path: PathBuf::new(),
+            start_at: None,
+            held: false,
+            own_turn: 0,
+            crop: None,
+            subtitles: Subtitles::new(move || {
+                let _ = kick.try_send(());
+            }),
             last_buffer: None,
             loaded: false,
             snapshot: Snapshot::default(),
             rate: 1.0,
             pending_seek: None,
+            refine: None,
             seeking: Arc::new(AtomicBool::new(false)),
+            exact_since: None,
+            exact_took: Duration::ZERO,
+            busy_until: Instant::now(),
+            last_frame: Instant::now(),
             viewport: (0, 0),
             rotation: 0,
             redraw: false,
@@ -88,13 +126,32 @@ impl Backend {
     }
 
     pub(crate) fn shutdown(&mut self) {
+        self.unload();
+        self.subtitles.close();
+    }
+
+    /// Stops playing and lets go of the file.
+    fn unload(&mut self) {
         unsafe {
             self.player.pause();
             self.player.replaceCurrentItemWithPlayerItem(None);
         }
         self.item = None;
         self.output = None;
+        self.output_dims = (0, 0);
         self.last_buffer = None;
+        self.loaded = false;
+        self.pending_seek = None;
+        self.refine = None;
+        // A seek of the old file may still report back, to the old flag.
+        self.seeking = Arc::new(AtomicBool::new(false));
+        self.exact_since = None;
+        self.exact_took = Duration::ZERO;
+        self.start_at = None;
+        self.held = false;
+        self.own_turn = 0;
+        self.snapshot = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
+        *self.shared.frame.lock().unwrap() = None;
     }
 
     fn playing(&self) -> bool {
@@ -102,9 +159,16 @@ impl Backend {
     }
 
     pub(crate) fn handle(&mut self, cmd: Command) {
+        self.busy_until = Instant::now() + SETTLE;
         unsafe {
             match cmd {
-                Command::Open(path) => self.open(path),
+                Command::Open(path) => self.open(path, None),
+                Command::OpenAt(path, at) => self.open(path, Some(at).filter(|&at| at > 0.0)),
+                Command::Release => {
+                    self.unload();
+                    self.subtitles.close();
+                    self.publish(true);
+                }
                 Command::Play if self.loaded => {
                     if self.snapshot.ended {
                         self.player.seekToTime(kCMTimeZero);
@@ -113,17 +177,10 @@ impl Backend {
                     self.player.setRate(self.rate);
                 }
                 Command::Pause if self.loaded => self.player.pause(),
-                Command::Seek { to, fast } if self.loaded => self.pending_seek = Some((to, fast)),
-                Command::SeekBy(delta) if self.loaded => {
-                    let base = self.pending_seek.map(|(t, _)| t).unwrap_or_else(|| self.player.currentTime().seconds());
-                    self.pending_seek = Some((base + delta, false));
-                }
-                Command::FrameStep if self.loaded => {
-                    self.player.pause();
-                    if let Some(item) = &self.item {
-                        item.stepByCount(1);
-                    }
-                }
+                Command::Seek { to, fast } if self.loaded => self.seek(to, fast),
+                Command::SeekBy(delta) if self.loaded => self.seek(self.target() + delta, false),
+                Command::FrameStep if self.loaded => self.step(1),
+                Command::FrameBack if self.loaded => self.step(-1),
                 Command::SetRate(rate) => {
                     self.rate = rate as f32;
                     if self.playing() {
@@ -134,12 +191,7 @@ impl Backend {
                 Command::SetMuted(muted) => self.player.setMuted(muted),
                 Command::SetRotation(rotation) => {
                     self.rotation = rotation % 360;
-                    self.redraw = true;
-                    // Paused with no buffer kept (it was let go while playing):
-                    // re-seek in place for one, as `ensure_output` does.
-                    if self.loaded && !self.playing() && self.last_buffer.is_none() && self.pending_seek.is_none() {
-                        self.pending_seek = Some((self.player.currentTime().seconds(), false));
-                    }
+                    self.show_again();
                 }
                 Command::SetViewport(w, h) => {
                     if (w, h) != self.viewport {
@@ -147,20 +199,112 @@ impl Backend {
                         self.redraw = true;
                     }
                 }
+                Command::SetCrop(crop) => {
+                    let crop = crop.filter(|c| !c.is_full());
+                    if std::mem::replace(&mut self.crop, crop) != crop {
+                        self.show_again();
+                    }
+                }
+                Command::Capture(reply) if self.loaded && self.snapshot.has_video => self.capture(reply),
+                Command::SetAudioTrack(track) if self.loaded => {
+                    if let Some(item) = self.item.clone().filter(|item| track < sounds(item)) {
+                        self.play_sound(&item, track);
+                    }
+                }
+                Command::SetSubtitleTrack(track) => self.subtitles.select(track, self.target()),
+                Command::AddSubtitles(file) => self.subtitles.add(file, self.target()),
                 _ => {}
             }
         }
     }
 
-    fn open(&mut self, path: PathBuf) {
-        self.loaded = false;
-        self.pending_seek = None;
-        self.output = None;
-        self.output_dims = (0, 0);
-        self.last_buffer = None;
-        self.snapshot = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
-        *self.shared.frame.lock().unwrap() = None;
+    /// Shows the frame on screen another way.
+    fn show_again(&mut self) {
+        self.redraw = true;
+        // Paused with no buffer kept (it was let go while playing): re-seek in place
+        // for one, as `ensure_output` does.
+        if self.loaded && !self.playing() && self.last_buffer.is_none() && self.pending_seek.is_none() {
+            self.pending_seek = Some((self.target(), false));
+        }
+    }
+
+    fn step(&mut self, frames: isize) {
+        unsafe {
+            self.player.pause();
+            if let Some(item) = &self.item {
+                item.stepByCount(frames);
+            }
+        }
+    }
+
+    /// Where playback is going, or is.
+    fn target(&self) -> f64 {
+        let going = self.pending_seek.map(|(to, _)| to).or(self.refine);
+        going.unwrap_or_else(|| unsafe { self.player.currentTime().seconds() })
+    }
+
+    /// Asks for a seek. An exact one can take a second in a large video, so when
+    /// the last one was slow the keyframe near is shown on the way.
+    fn seek(&mut self, to: f64, fast: bool) {
+        let hurry = !fast && self.snapshot.has_video && self.exact_took > SLOW_SEEK;
+        self.refine = hurry.then_some(to);
+        self.pending_seek = Some((to, fast || hurry));
+    }
+
+    /// Plays one of the file's sound tracks and none of the others.
+    #[allow(deprecated)] // The file is loaded, so the answers are there already.
+    fn play_sound(&mut self, item: &AVPlayerItem, track: usize) {
+        unsafe {
+            let count = sounds(item);
+            let group = AVMediaCharacteristicAudible.and_then(|c| item.asset().mediaSelectionGroupForMediaCharacteristic(c));
+            match group.map(|g| (g.options(), g)) {
+                Some((options, group)) if options.count() == count => {
+                    item.selectMediaOption_inMediaSelectionGroup(Some(&options.objectAtIndex(track)), &group);
+                }
+                // Tracks that don't say they stand in for each other all play at once.
+                _ => sound_tracks(item).iter().enumerate().for_each(|(n, t)| t.setEnabled(n == track)),
+            }
+        }
+        self.snapshot.audio_track = track;
+    }
+
+    /// The sound track that plays when nothing was picked.
+    #[allow(deprecated)]
+    fn first_sound(&self, item: &AVPlayerItem) -> usize {
+        unsafe {
+            let group = AVMediaCharacteristicAudible.and_then(|c| item.asset().mediaSelectionGroupForMediaCharacteristic(c));
+            if let Some(group) = group {
+                let picked = item.currentMediaSelection().selectedMediaOptionInMediaSelectionGroup(&group);
+                let place = picked.and_then(|picked| group.options().to_vec().into_iter().position(|o| o == picked));
+                return place.unwrap_or(0);
+            }
+            sound_tracks(item).iter().position(|t| t.isEnabled()).unwrap_or(0)
+        }
+    }
+
+    /// Reads the frame on screen from the file again, at its own size: what is on
+    /// screen was made smaller. Off this thread, since it takes a moment.
+    fn capture(&self, reply: flume::Sender<Frame>) {
+        let (path, at) = (self.path.clone(), self.target());
+        let (crop, turn) = (self.stored_crop(), (self.rotation + self.own_turn) % 360);
+        let _ = std::thread::Builder::new().name("capture".into()).spawn(move || {
+            let frame = objc2::rc::autoreleasepool(|_| unsafe { frame_at(&path, at, crop, turn) });
+            if let Some(frame) = frame {
+                let _ = reply.send(frame);
+            }
+        });
+    }
+
+    /// The crop on the picture as it is stored.
+    fn stored_crop(&self) -> Option<Region> {
+        self.crop.map(|c| c.turned(u32::from((360 - self.own_turn) % 360)))
+    }
+
+    fn open(&mut self, path: PathBuf, at: Option<f64>) {
+        self.unload();
+        self.start_at = at;
         self.publish(true);
+        self.subtitles.open(&path);
 
         unsafe {
             let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
@@ -168,6 +312,7 @@ impl Backend {
             self.player.replaceCurrentItemWithPlayerItem(Some(&item));
             self.item = Some(item);
         }
+        self.path = path;
     }
 
     /// Does all pending work and says when it wants to run again.
@@ -191,15 +336,19 @@ impl Backend {
                     self.publish(true);
                     return IDLE_TICK;
                 } else {
-                    return PAUSED_TICK;
+                    return PLAYING_TICK;
                 }
             }
 
             self.apply_seek();
             self.ensure_output(&item);
 
+            let seeking = self.seeking.load(Ordering::Acquire) || self.pending_seek.is_some();
+            self.held &= seeking;
+            // The window isn't being drawn: only look now and then whether it is back.
+            let hidden = self.playing() && !seeking && self.shared.unseen();
             let mut new_frame = false;
-            if let Some(output) = &self.output {
+            if let Some(output) = self.output.as_ref().filter(|_| !self.held && !(hidden && self.last_frame.elapsed() < UNSEEN_INTERVAL)) {
                 let now = item.currentTime();
                 if output.hasNewPixelBufferForItemTime(now) {
                     if let Some(buffer) = output.copyPixelBufferForItemTime_itemTimeForDisplay(now, std::ptr::null_mut()) {
@@ -210,8 +359,10 @@ impl Backend {
             }
             if self.redraw {
                 self.redraw = false;
-                if let Some(frame) = self.last_buffer.as_deref().and_then(|b| read_frame(b, self.rotation)) {
-                    *self.shared.frame.lock().unwrap() = Some(frame);
+                let turn = (self.rotation + self.own_turn) % 360;
+                if let Some(frame) = self.last_buffer.as_deref().and_then(|b| read_frame(b, self.stored_crop(), turn)) {
+                    self.shared.put_frame(frame);
+                    self.last_frame = Instant::now();
                     new_frame = true;
                 }
             }
@@ -229,35 +380,64 @@ impl Backend {
                 && !self.seeking.load(Ordering::Acquire)
                 && self.pending_seek.is_none();
 
-            let clock_due = self.last_publish.elapsed() >= Duration::from_millis(200);
+            let clock_due = self.playing() && self.last_publish.elapsed() >= Duration::from_millis(200);
             self.publish(new_frame || clock_due);
-        }
 
-        if self.playing() { PLAYING_TICK } else { PAUSED_TICK }
+            let settling = seeking || self.redraw || Instant::now() < self.busy_until;
+            if settling || self.playing() && self.snapshot.has_video && !hidden {
+                PLAYING_TICK
+            } else {
+                IDLE_TICK
+            }
+        }
     }
 
+    #[allow(deprecated)] // The file is loaded, so the answers are there already.
     unsafe fn on_ready(&mut self, item: &AVPlayerItem) {
         self.loaded = true;
-        let size = unsafe { item.presentationSize() };
-        let (w, h) = (size.width.round().max(0.0) as u32, size.height.round().max(0.0) as u32);
-        self.snapshot.status = Status::Ready;
-        self.snapshot.has_video = w > 0 && h > 0;
-        // AVPlayerItem exposes no cheap "has audio" flag; audio-only files are the
-        // ones without a picture, and the UI only asks in that case.
-        self.snapshot.has_audio = true;
-        self.snapshot.video_size = (w, h);
-        unsafe { self.player.setRate(self.rate) };
+        self.busy_until = Instant::now() + SETTLE;
+        unsafe {
+            let size = item.presentationSize();
+            let (w, h) = (size.width.round().max(0.0) as u32, size.height.round().max(0.0) as u32);
+            self.snapshot.status = Status::Ready;
+            self.snapshot.has_video = w > 0 && h > 0;
+            self.snapshot.video_size = (w, h);
+            let duration = item.duration().seconds();
+            self.snapshot.duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
+            if let Some(track) = picture_track(&item.asset()) {
+                self.snapshot.frame_rate = f64::from(track.nominalFrameRate());
+                self.own_turn = turn_of(&track);
+            }
+            let count = sounds(item);
+            self.snapshot.has_audio = count > 0;
+            if count > 1 {
+                self.play_sound(item, self.first_sound(item));
+            }
+            if let Some(at) = self.start_at.take() {
+                self.pending_seek = Some((at, false));
+                self.held = true;
+                self.apply_seek();
+            }
+            self.player.setRate(self.rate);
+        }
+        self.snapshot.paused = false;
         self.redraw = true;
     }
 
     /// Starts the newest pending seek once the previous one has finished, so
     /// scrubbing never builds up a queue of seeks.
     unsafe fn apply_seek(&mut self) {
-        let Some((to, fast)) = self.pending_seek else { return };
         if self.seeking.load(Ordering::Acquire) {
             return;
         }
-        self.pending_seek = None;
+        if let Some(since) = self.exact_since.take() {
+            self.exact_took = since.elapsed();
+            // Its picture may still be on the way.
+            self.busy_until = Instant::now() + SETTLE;
+        }
+        let next = self.pending_seek.take().or_else(|| self.refine.take().map(|to| (to, false)));
+        let Some((to, fast)) = next else { return };
+        self.exact_since = (!fast).then(Instant::now);
         let to = to.clamp(0.0, self.snapshot.duration.max(0.0));
         self.snapshot.ended = false;
         self.seeking.store(true, Ordering::Release);
@@ -279,7 +459,16 @@ impl Backend {
         if !self.snapshot.has_video {
             return;
         }
-        let dims = output_size(self.snapshot.video_size, self.viewport, self.rotation);
+        // The size of the whole picture at which the part that is shown fits.
+        let size = self.snapshot.video_size;
+        let part = cropped_size(size, self.crop);
+        let shown = output_size(part, self.viewport, self.rotation);
+        let scaled = |whole: u32, part: u32, shown: u32| {
+            if shown >= part { whole } else { (u64::from(whole) * u64::from(shown)).div_ceil(u64::from(part)) as u32 }
+        };
+        let even = |v: u32| (v.max(2) + 1) & !1;
+        let dims = (even(scaled(size.0, part.0, shown.0)), even(scaled(size.1, part.1, shown.1)));
+        let dims = if self.own_turn % 180 == 90 { (dims.1, dims.0) } else { dims };
         if self.output.is_some() && dims == self.output_dims {
             return;
         }
@@ -298,25 +487,88 @@ impl Backend {
             // A new output only sees frames decoded after it was added. While
             // paused nothing new is decoded, so re-seek in place to get one.
             if !self.playing() && self.pending_seek.is_none() {
-                self.pending_seek = Some((item.currentTime().seconds(), false));
+                self.pending_seek = Some((self.target(), false));
             }
         }
     }
 
     fn publish(&mut self, force: bool) {
+        let count = self.item.as_ref().filter(|_| self.loaded).map_or(0, |item| sounds(item));
+        self.subtitles.update(&mut self.snapshot, count);
+        let playing = self.playing();
         let mut state = self.shared.state.lock().unwrap();
-        let changed = state.status != self.snapshot.status
-            || state.paused != self.snapshot.paused
-            || state.ended != self.snapshot.ended
-            || state.duration != self.snapshot.duration
-            || state.video_size != self.snapshot.video_size
-            || (!self.playing() && state.position != self.snapshot.position);
-        if force || changed {
+        if force || self.snapshot.news(&state, playing) {
             *state = self.snapshot.clone();
             drop(state);
             self.last_publish = Instant::now();
             let _ = self.wake.try_send(());
         }
+    }
+}
+
+#[allow(deprecated)]
+fn picture_track(asset: &AVAsset) -> Option<Retained<AVAssetTrack>> {
+    unsafe { asset.tracksWithMediaType(AVMediaTypeVideo?).firstObject() }
+}
+
+/// The sound tracks of a file that is playing.
+fn sound_tracks(item: &AVPlayerItem) -> Vec<Retained<AVPlayerItemTrack>> {
+    let sound = |t: &Retained<AVPlayerItemTrack>| unsafe {
+        t.assetTrack().is_some_and(|t| AVMediaTypeAudio.is_some_and(|audio| &*t.mediaType() == audio))
+    };
+    unsafe { item.tracks() }.to_vec().into_iter().filter(sound).collect()
+}
+
+#[allow(deprecated)]
+fn sounds(item: &AVPlayerItem) -> usize {
+    unsafe { AVMediaTypeAudio.map_or(0, |audio| item.asset().tracksWithMediaType(audio).count()) }
+}
+
+/// How far players turn a track's picture, clockwise.
+fn turn_of(track: &AVAssetTrack) -> u16 {
+    let t = unsafe { track.preferredTransform() };
+    ((t.b.atan2(t.a).to_degrees() / 90.0).round() as i32).rem_euclid(4) as u16 * 90
+}
+
+/// Decodes the frame shown at a time, at the video's own size.
+#[allow(deprecated)]
+unsafe fn frame_at(path: &Path, at: f64, crop: Option<Region>, turn: u16) -> Option<Frame> {
+    unsafe {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
+        let track = picture_track(&asset)?;
+        let reader = AVAssetReader::assetReaderWithAsset_error(&asset).ok()?;
+        // As it is shown, so with the shape of its pixels applied.
+        let size = track.naturalSize();
+        let dims = ((size.width.round() as u32).max(2), (size.height.round() as u32).max(2));
+        let output = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
+            &track,
+            Some(&pixel_buffer_attributes(dims)),
+        );
+        output.setAlwaysCopiesSampleData(false);
+        if !reader.canAddOutput(&output) {
+            return None;
+        }
+        reader.addOutput(&output);
+        // The frame may have been on screen for a while already.
+        const HAIR: f64 = 0.001;
+        let sample = track.samplePresentationTimeForTrackTime(CMTime::with_seconds(at, 90_000)).seconds();
+        let from = if sample.is_finite() { sample.min(at - 1.0).max(at - 60.0) } else { at - 1.0 };
+        let from = CMTime::with_seconds((from - HAIR).max(0.0), 90_000);
+        reader.setTimeRange(CMTimeRange::from_time_to_time(from, kCMTimePositiveInfinity));
+        if !reader.startReading() {
+            return None;
+        }
+        let mut found = None;
+        while let Some(sample) = output.copyNextSampleBuffer() {
+            let Some(image) = sample.image_buffer() else { continue };
+            if found.is_some() && sample.presentation_time_stamp().seconds() > at + HAIR {
+                break;
+            }
+            found = Some(image);
+        }
+        reader.cancelReading();
+        read_frame(&*found?, crop, turn)
     }
 }
 
@@ -340,7 +592,8 @@ fn pixel_buffer_attributes((w, h): (u32, u32)) -> Retained<NSDictionary<NSString
     }
 }
 
-fn read_frame(buffer: &CVPixelBuffer, rotation: u16) -> Option<super::Frame> {
+/// Copies the `crop` part of a frame out, turned clockwise.
+fn read_frame(buffer: &CVPixelBuffer, crop: Option<Region>, turn: u16) -> Option<Frame> {
     unsafe {
         if CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) != 0 {
             return None;
@@ -349,12 +602,13 @@ fn read_frame(buffer: &CVPixelBuffer, rotation: u16) -> Option<super::Frame> {
         let h = CVPixelBufferGetHeight(buffer);
         let pitch = CVPixelBufferGetBytesPerRow(buffer);
         let base = CVPixelBufferGetBaseAddress(buffer) as *const u8;
-        let frame = (!base.is_null() && w > 0 && h > 0).then(|| {
+        let frame = (!base.is_null() && w > 1 && h > 1).then(|| {
             let src = std::slice::from_raw_parts(base, pitch * h);
-            copy_rotated(src, pitch, w as u32, h as u32, rotation)
+            let size = (w as u32, h as u32);
+            let (x, y, w, h) = crop.map_or((0, 0, size.0, size.1), |c| c.pixels(size));
+            copy_rotated(&src[y as usize * pitch + x as usize * 4..], pitch, w, h, turn)
         });
         CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
         frame
     }
 }
-
