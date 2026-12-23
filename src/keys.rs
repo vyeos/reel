@@ -3,7 +3,6 @@
 use gpui::{App, KeyBinding, actions};
 
 use crate::family::panel::Shortcuts;
-use crate::{clip, crop};
 
 actions!(
     player,
@@ -39,6 +38,9 @@ actions!(
         ApplyCrop,
         CycleAspect,
         SwapAspect,
+        NextFile,
+        PreviousFile,
+        NextSubtitles,
     ]
 );
 
@@ -56,6 +58,8 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Left / Right", "Seek (step in Settings)"),
             (". / ,", "Next / previous frame"),
             ("Home", "Back to start"),
+            ("N / P", "Next / previous file in the folder"),
+            ("S", "Next subtitles"),
         ],
     ),
     (
@@ -127,27 +131,27 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("o", MarkEnd, ctx),
         KeyBinding::new("secondary-s", SaveClip, ctx),
         KeyBinding::new("secondary-t", TrimFile, ctx),
-        KeyBinding::new("enter", Confirm, ctx),
+        KeyBinding::new("n", NextFile, ctx),
+        KeyBinding::new("p", PreviousFile, ctx),
+        KeyBinding::new("s", NextSubtitles, ctx),
         KeyBinding::new("shift-s", SaveFrame, ctx),
         KeyBinding::new("shift-c", ToggleCrop, ctx),
         // While cropping (the same keys as Still's crop).
         KeyBinding::new("enter", ApplyCrop, Some("Crop")),
         KeyBinding::new("a", CycleAspect, Some("Crop")),
         KeyBinding::new("x", SwapAspect, Some("Crop")),
+        // While Reel asks something.
+        KeyBinding::new("enter", Confirm, Some("Dialog")),
+        KeyBinding::new("escape", Escape, Some("Dialog")),
         KeyBinding::new("secondary-q", Quit, None),
         KeyBinding::new("secondary-w", Quit, None),
     ]);
 }
 
-/// What the Shortcuts page of Settings lists, less what this build can't do.
+/// What the Shortcuts page of Settings lists.
 pub fn shortcuts() -> Shortcuts {
     SHORTCUTS
         .iter()
-        .filter(|(group, _)| match *group {
-            "Clip" => clip::SUPPORTED,
-            "Crop" => crop::SUPPORTED,
-            _ => true,
-        })
         .map(|&(group, rows)| (group.into(), rows.iter().map(|&(keys, what)| (keys.into(), what.into())).collect()))
         .collect()
 }

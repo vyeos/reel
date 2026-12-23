@@ -14,6 +14,7 @@ use crate::family::panel::Page;
 use crate::keys::OPEN_KEYS;
 use crate::player::{CropDrag, FORMATS, Player, VOLUME_STEP, crop_to_screen};
 use crate::theme::{self, fs, r};
+use crate::times::format_time;
 
 impl Player {
     pub(super) fn render_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -123,10 +124,16 @@ impl Player {
             })
             .when_some(self.flash, |d, name| d.child(render_flash(name, self.flash_gen)))
             .when(paused, |d| d.child(render_paused(self.flash_gen)))
-            .when_some(self.osd.clone(), |d, text| {
-                // Below the title in full screen.
+            .when_some(self.snap.subtitle.clone().filter(|_| editing.is_none() && self.ready()), |d, text| {
+                d.child(self.render_subtitle(&text))
+            })
+            .map(|d| {
+                // Below the title in full screen, and one below the other.
                 let top = if fullscreen { ISLAND_GAP + ISLAND_H } else { 0. };
-                d.child(div().absolute().top(px(top)).left_0().right_0().child(kit::osd(text, self.osd_gen)))
+                let below = if self.resumed.is_some() { ISLAND_GAP + ISLAND_H } else { 0. };
+                let at = |top: f32| div().absolute().top(px(top)).left_0().right_0();
+                d.when_some(self.resumed, |d, from| d.child(at(top).child(self.render_resumed(from, cx))))
+                    .when_some(self.osd.clone(), |d, text| d.child(at(top + below).child(kit::osd(text, self.osd_gen))))
             })
             .when(fullscreen, |d| d.child(self.render_title_overlay(cx)))
             .when(floating && !idle, |d| d.child(self.render_controls(cx)))
@@ -148,6 +155,53 @@ impl Player {
         let gap = px(if theme::islands() { ISLAND_GAP } else { 0. });
         let bottom = if self.floating() { self.controls_bounds.get().size.height + gap } else { px(0.) };
         div().absolute().top_0().left_0().right_0().bottom(bottom)
+    }
+
+    /// Says that a long video goes on where it was left, and offers the start.
+    fn render_resumed(&self, from: f64, cx: &mut Context<Self>) -> impl IntoElement {
+        let said = format!("Resumed at {}", format_time(from, self.snap.duration));
+        let island = kit::island()
+            .occlude()
+            .gap(px(4.))
+            .child(div().px(px(8.)).text_size(fs(12.5)).font_weight(FontWeight::MEDIUM).child(said))
+            .child(
+                button("start-over", "Start over", Kind::Plain, true)
+                    .child(hint("Home", Kind::Plain))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.restart(cx);
+                    })),
+            );
+        div().absolute().top(px(ISLAND_GAP)).left_0().right_0().flex().justify_center().child(island)
+    }
+
+    /// What is said, at the bottom of the picture, and over the controls while they show.
+    fn render_subtitle(&self, text: &str) -> impl IntoElement {
+        let height = f32::from(self.picture.get().size.height);
+        let size = (height * 0.045).clamp(15., 44.);
+        let controls = self.floating() && self.chrome_visible;
+        let above = if controls { f32::from(self.controls_bounds.get().size.height) + ISLAND_GAP * 2. } else { 0. };
+        let lines = text.lines().map(|line| {
+            div()
+                .px(px(size * 0.4))
+                .text_center()
+                .bg(theme::subtitle_backing())
+                .text_color(gpui::white())
+                .child(SharedString::from(line.to_string()))
+        });
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(above.max(height * 0.05)))
+            .px(px(24.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .text_size(px(size))
+            .line_height(relative(1.3))
+            .font_weight(FontWeight::MEDIUM)
+            .children(lines)
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {

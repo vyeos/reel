@@ -14,6 +14,7 @@
 //! of their own below it. The shared widgets are in [`crate::family::kit`] and
 //! the colors in [`crate::theme`]; the rules behind them are in docs/DESIGN.md.
 
+mod ask;
 mod clipbar;
 mod controls;
 mod cropbar;
@@ -30,7 +31,7 @@ use gpui::{prelude::*, *};
 use crate::engine::{Command, Status};
 use crate::family::{kit, panel::Page};
 use crate::keys::*;
-use crate::player::{Player, VOLUME_STEP};
+use crate::player::{Answer, Player, VOLUME_STEP};
 use crate::theme;
 
 impl Render for Player {
@@ -46,7 +47,12 @@ impl Render for Player {
         let searching = self.settings_open && self.settings.read(cx).typing();
         kit::window_root("player", window)
             // Letters typed into the search in Settings aren't shortcuts.
-            .key_context(if searching { "Searching" } else { "Player" })
+            .key_context(match (self.asks.is_empty(), searching) {
+                // Only the answers have keys.
+                (false, _) => "Dialog",
+                (true, true) => "Searching",
+                (true, false) => "Player",
+            })
             .when(hide_cursor, |d| d.cursor(CursorStyle::None))
             .on_action(cx.listener(|this, _: &Open, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle_play(cx)))
@@ -67,7 +73,7 @@ impl Render for Player {
             .on_action(cx.listener(|this, _: &MarkEnd, _, cx| this.mark(true, cx)))
             .on_action(cx.listener(|this, _: &SaveClip, _, cx| this.save_clip(cx)))
             .on_action(cx.listener(|this, _: &TrimFile, _, cx| this.trim_file(cx)))
-            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm_trim(cx)))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.answer(Answer::First, cx)))
             .on_action(cx.listener(|this, _: &SaveFrame, _, cx| this.save_frame(cx)))
             .on_action(cx.listener(|this, _: &ToggleCrop, _, cx| this.toggle_crop(cx)))
             .on_action(cx.listener(|this, _: &ApplyCrop, _, cx| this.apply_crop(cx)))
@@ -87,18 +93,16 @@ impl Render for Player {
                     cx.notify();
                 }
             }))
-            .on_action(cx.listener(|this, _: &Restart, _, cx| {
-                if this.ready() {
-                    this.engine.send(Command::Seek { to: 0.0, fast: false });
-                    this.snap.position = 0.0;
-                    cx.notify();
-                }
-            }))
+            .on_action(cx.listener(|this, _: &Restart, _, cx| this.restart(cx)))
+            .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step_file(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousFile, _, cx| this.step_file(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextSubtitles, _, cx| this.step_subtitles(cx)))
             .on_action(cx.listener(|this, _: &ToggleHelp, _, cx| this.toggle_settings(Page::Shortcuts, cx)))
             .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| this.toggle_settings(Page::Look, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if let Some(path) = paths.paths().first() {
-                    this.open(path.clone(), cx);
+                // Not under a question: it would be about another file.
+                if this.asks.is_empty() {
+                    this.open_all(paths.paths(), cx);
                 }
             }))
             // Window-wide pointer tracking: drags keep working outside their element.
@@ -135,16 +139,16 @@ impl Render for Player {
             .when(!fullscreen, |d| d.child(self.render_titlebar(window, cx)))
             .child(self.render_stage(cx))
             .when(bar, |d| d.child(self.render_controls(cx)))
-            .when(self.info_open || self.speed_menu, |d| {
+            .when(self.info_open || self.menu.is_some(), |d| {
                 d.child(kit::dismiss_layer().on_any_mouse_down(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.info_open = false;
-                    this.speed_menu = false;
+                    this.menu = None;
                     cx.notify();
                 })))
             })
-            .when_some(self.render_trim_confirm(cx), |d, dialog| d.child(dialog))
             .when(self.settings_open, |d| d.child(self.settings.clone()))
+            .when_some(self.render_ask(cx), |d, dialog| d.child(dialog))
     }
 }
 
@@ -157,6 +161,7 @@ impl Player {
             cx.drop_image(image, Some(window));
         }
         self.image_painted = self.image.is_some();
+        self.engine.painted();
 
         self.keep_chrome(window, cx);
 

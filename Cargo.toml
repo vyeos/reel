@@ -23,6 +23,8 @@ raw-window-handle = "0.6"
 sha2 = "0.10"
 # Subtitles that MKV files store compressed (src/media/mkv.rs).
 miniz_oxide = "0.8"
+# A trimmed file's original goes to the Recycle Bin or Trash (src/replace.rs).
+trash = "5.4.2"
 # The text box (src/family/input.rs).
 unicode-segmentation = "1"
 
