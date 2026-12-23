@@ -36,6 +36,8 @@ use crate::crop::Region;
 /// the picture, which Reel does itself.
 const PLAY_FLAGS: &str = "video+audio+soft-volume+deinterlace+soft-colorbalance";
 
+/// How long sound on its way may take to arrive. After that it waits for a full queue.
+const STUCK: Duration = Duration::from_millis(30);
 /// Exact seeks that take longer than this show the keyframe before first.
 const SLOW_SEEK: Duration = Duration::from_millis(150);
 
@@ -574,18 +576,51 @@ impl Backend {
         // The old track's thread may be stuck handing sound to a queue that is full,
         // which stays full while paused. The seek would wait for that thread, but
         // after the switch its flush no longer reaches the queue: so flush it first.
+        // Only then, and with nothing new coming in: sound that is still agreeing on
+        // its format when the flush comes fails for good, and playback with it.
         let selector = self.playbin.emit_by_name::<Option<gst::Pad>>("get-audio-pad", &[&0i32]);
         let out = selector.and_then(|pad| pad.parent_element()).and_then(|e| e.static_pad("src"));
-        if let Some(out) = &out {
-            out.push_event(gst::event::FlushStart::new());
+        let mut hushed = None;
+        if let Some((out, queue)) = out.as_ref().and_then(|out| Some((out, out.peer()?))) {
+            let sound = gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST;
+            let hush = out.add_probe(sound | gst::PadProbeType::BLOCK, |_, _| gst::PadProbeReturn::Drop);
+            let (tx, rx) = flume::bounded(1);
+            out.add_probe(gst::PadProbeType::IDLE, move |_, _| {
+                let _ = tx.try_send(());
+                gst::PadProbeReturn::Remove
+            });
+            let stuck = rx.recv_timeout(STUCK).is_err();
+            if stuck {
+                queue.send_event(gst::event::FlushStart::new());
+                let _ = rx.recv_timeout(STUCK);
+            }
+            // The sound goes on with the seek's own flush.
+            let hush = Arc::new(Mutex::new(hush));
+            let done = hush.clone();
+            out.add_probe(gst::PadProbeType::EVENT_FLUSH, move |pad, info| {
+                let stop = matches!(&info.data, Some(gst::PadProbeData::Event(e)) if e.type_() == gst::EventType::FlushStop);
+                if !stop {
+                    return gst::PadProbeReturn::Ok;
+                }
+                if let Some(hush) = done.lock().unwrap().take() {
+                    pad.remove_probe(hush);
+                }
+                gst::PadProbeReturn::Remove
+            });
+            hushed = Some((queue, hush, stuck));
         }
         self.playbin.set_property("current-audio", track as i32);
         self.snapshot.audio_track = track;
         let Target { to, fast } = self.pending_seek.take().unwrap_or(Target { to: self.snapshot.position, fast: false });
         self.seek_now(to, fast);
-        if let Some(out) = out.filter(|_| !self.busy) {
+        if let Some((queue, hush, stuck)) = hushed.filter(|_| !self.busy) {
             // A file without seeking: let the sound through again.
-            out.push_event(gst::event::FlushStop::new(false));
+            if stuck {
+                queue.send_event(gst::event::FlushStop::new(false));
+            }
+            if let (Some(hush), Some(out)) = (hush.lock().unwrap().take(), out) {
+                out.remove_probe(hush);
+            }
         }
     }
 
