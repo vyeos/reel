@@ -71,8 +71,9 @@ struct View {
     /// [`Backend::redraw`]), which saves holding a frame all the time.
     rotation: AtomicU16,
     own_turn: AtomicU16,
-    /// When the frame on screen is due, in nanoseconds.
-    shown: AtomicU64,
+    /// When the frame on screen is over, in nanoseconds. Not when it is due: a seek
+    /// into the middle of a frame moves that to where the seek went.
+    shown_until: AtomicU64,
     /// Frames are playing one after another, so one can be left out.
     playing: AtomicBool,
     /// Frames are not to be shown yet: the file is still going to where it starts.
@@ -158,9 +159,10 @@ impl Backend {
                     }
                     if let Some(frame) = frame_from_sample(&sample, view.turn()) {
                         let segment = sample.segment().and_then(|s| s.downcast_ref::<gst::ClockTime>());
-                        let time = segment.and_then(|s| s.to_stream_time(sample.buffer()?.pts()));
+                        let end = sample.buffer().and_then(|b| Some(b.pts()? + b.duration()?));
+                        let time = segment.and_then(|s| s.to_stream_time(end));
                         if let Some(time) = time {
-                            view.shown.store(time.nseconds(), Ordering::Relaxed);
+                            view.shown_until.store(time.nseconds(), Ordering::Relaxed);
                         }
                         shared.put_frame(frame);
                         let _ = wake.try_send(());
@@ -276,7 +278,7 @@ impl Backend {
                 let still = !self.busy && self.pending_seek.is_none() && self.refine.is_none();
                 let to = if still {
                     // The middle of the frame before the one on screen.
-                    self.view.shown.load(Ordering::Relaxed) as f64 / 1e9 - frame / 2.0
+                    self.view.shown_until.load(Ordering::Relaxed) as f64 / 1e9 - 1.5 * frame
                 } else {
                     self.target() - frame
                 };
@@ -346,7 +348,8 @@ impl Backend {
         self.view.fit.lock().unwrap().scaled_to = (0, 0);
         self.capsfilter.set_property("caps", bgra_caps(None));
         *self.shared.frame.lock().unwrap() = None;
-        self.snapshot = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
+        let opened = self.snapshot.opened;
+        self.snapshot = Snapshot { status: Status::Loading, opened, paused: true, ..Default::default() };
     }
 
     fn release(&mut self) {
@@ -357,6 +360,7 @@ impl Backend {
 
     fn open(&mut self, path: PathBuf, at: Option<f64>) {
         self.unload();
+        self.snapshot.opened = self.snapshot.opened.wrapping_add(1);
         self.start_at = at;
         self.view.held.store(at.is_some(), Ordering::Relaxed);
         self.publish(true);

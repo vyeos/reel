@@ -58,6 +58,10 @@ pub struct Track {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub status: Status,
+    /// How many files have been opened so far, counting this one: tells a snapshot of
+    /// the last file from one of the next. The most there is when the engine itself
+    /// couldn't start, since that is news about every file.
+    pub opened: u32,
     pub duration: f64,
     pub position: f64,
     pub paused: bool,
@@ -307,7 +311,9 @@ pub async fn first_of(a: impl Future<Output = ()>, b: impl Future<Output = ()>) 
 }
 
 fn publish_error(shared: &Shared, wake: &flume::Sender<()>, message: String) {
-    shared.state.lock().unwrap().status = Status::Error(message);
+    let mut state = shared.state.lock().unwrap();
+    (state.status, state.opened) = (Status::Error(message), u32::MAX);
+    drop(state);
     let _ = wake.try_send(());
 }
 

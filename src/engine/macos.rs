@@ -150,7 +150,8 @@ impl Backend {
         self.start_at = None;
         self.held = false;
         self.own_turn = 0;
-        self.snapshot = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
+        let opened = self.snapshot.opened;
+        self.snapshot = Snapshot { status: Status::Loading, opened, paused: true, ..Default::default() };
         *self.shared.frame.lock().unwrap() = None;
     }
 
@@ -302,6 +303,7 @@ impl Backend {
 
     fn open(&mut self, path: PathBuf, at: Option<f64>) {
         self.unload();
+        self.snapshot.opened = self.snapshot.opened.wrapping_add(1);
         self.start_at = at;
         self.publish(true);
         self.subtitles.open(&path);

@@ -79,15 +79,16 @@ impl Player {
 
     fn until(&self, what: &str, ready: impl Fn(&Snapshot) -> bool) -> Snapshot {
         let deadline = Instant::now() + Duration::from_secs(20);
+        // An error that is there already is the last file's.
+        let before = if matches!(self.state().status, Status::Error(_)) { self.state().opened } else { u32::MAX };
         loop {
             self.turn();
             let state = self.state();
             if ready(&state) {
                 return state;
             }
-            // While waiting for a file to load, an error is the last file's.
             if let Status::Error(message) = &state.status
-                && what != "loading"
+                && state.opened != before
             {
                 panic!("{what}: {message}");
             }
@@ -119,10 +120,10 @@ impl Player {
     }
 
     fn open(&self, path: &Path) -> Snapshot {
+        // What is still told about the last file doesn't count.
+        let opened = self.state().opened + 1;
         self.engine.send(Command::Open(path.into()));
-        // The last file's state may still be there.
-        self.until("loading", |s| s.status == Status::Loading);
-        self.until("ready", |s| s.status == Status::Ready)
+        self.until("ready", |s| s.opened == opened && s.status == Status::Ready)
     }
 
     fn open_paused(&self, path: &Path) -> Snapshot {
@@ -186,10 +187,10 @@ fn seeks_to_the_frame() {
 
     send(Command::FrameStep);
     player.shows(76);
-    send(Command::FrameBack);
-    player.shows(75);
-    send(Command::FrameBack);
-    player.shows(74);
+    for before in (70..76).rev() {
+        send(Command::FrameBack);
+        player.shows(before);
+    }
     // A fast seek may land on any keyframe near.
     send(Command::Seek { to: middle(100), fast: true });
     player.frame("a keyframe", |f| f.width as usize == WIDTH && [90, 120].contains(&number(f)));
@@ -394,11 +395,13 @@ fn explains_failures() {
     let dir = Dir::new("engine-errors");
     let player = Player::new();
     for path in [dir.write("garbage.mp4", [7; 5000]), dir.0.join("missing.mp4")] {
+        let opened = player.state().opened + 1;
         player.engine.send(Command::Open(path));
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             player.turn();
-            if let Status::Error(message) = player.state().status {
+            let state = player.state();
+            if let (Status::Error(message), true) = (state.status, state.opened == opened) {
                 assert!(!message.is_empty());
                 break;
             }

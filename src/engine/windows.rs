@@ -411,12 +411,14 @@ impl Backend {
         self.frame_time = None;
         self.sounds.clear();
         self.fix_alpha.set(None);
-        self.snapshot = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
+        let opened = self.snapshot.opened;
+        self.snapshot = Snapshot { status: Status::Loading, opened, paused: true, ..Default::default() };
         *self.shared.frame.lock().unwrap() = None;
     }
 
     fn open(&mut self, path: PathBuf, at: Option<f64>) {
         self.unload();
+        self.snapshot.opened = self.snapshot.opened.wrapping_add(1);
         self.start_at = at;
         self.publish(true);
         self.subtitles.open(&path);
