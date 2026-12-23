@@ -32,6 +32,7 @@ fn main() {
         ("turns sideways videos upright", turns_sideways_videos),
         ("saves frames at full size", captures_at_full_size),
         ("lists and switches tracks, shows subtitles", switches_tracks),
+        ("goes where it is told while the sound changes", seeks_while_switching),
         ("lets go of the file", releases_the_file),
         ("rests while paused", rests_while_paused),
         ("makes no frames for a hidden window", stops_for_a_hidden_window),
@@ -350,6 +351,34 @@ fn switches_tracks() {
     send(Command::SetAudioTrack(1));
     send(Command::Seek { to: 40.5 / 30.0, fast: false });
     player.shows(40);
+}
+
+/// Windows sets everything up anew for each change, and forgets seeks made meanwhile.
+/// So changes come at different moments of that here, before and after the seek.
+fn seeks_while_switching() {
+    let dir = Dir::new("engine-switching");
+    let film = dir.mp4("film.mp4", &sample::full());
+    for (round, wait) in [0.0, 0.1, 0.7, 1.5, 2.2].into_iter().enumerate() {
+        let player = Player::new();
+        player.open_paused(&film);
+        let send = |command| player.engine.send(command);
+        let (first, second) = (20 + round, 110 - round);
+        send(Command::SetAudioTrack(1));
+        player.watch(wait);
+        send(Command::Seek { to: (first as f64 + 0.5) / 30.0, fast: false });
+        player.watch(wait);
+        send(Command::SetAudioTrack(0));
+        player.shows(first);
+        send(Command::FrameStep);
+        player.shows(first + 1);
+        send(Command::SetAudioTrack(1));
+        player.watch(wait);
+        send(Command::Seek { to: (second as f64 + 0.5) / 30.0, fast: false });
+        player.shows(second);
+        player.watch(0.3);
+        let position = player.state().position;
+        assert!((position - (second as f64 + 0.5) / 30.0).abs() < 0.04, "ended up at {position}");
+    }
 }
 
 /// What trimming needs: once the file is let go of it can be replaced, on Windows too.
