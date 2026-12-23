@@ -165,9 +165,20 @@ impl Player {
     /// Per-frame bookkeeping before drawing: freeing replaced frames, whether
     /// the controls are up, and keeping the window title in step.
     fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Frames that were replaced are no longer in the scene being built: free their GPU memory.
-        for image in self.retired.drain(..) {
-            cx.drop_image(image, Some(window));
+        // Frames that were replaced are no longer in the scene being built: free
+        // their GPU memory, but not yet. A key press draws without presenting,
+        // so their upload can still be waiting, and on Linux GPUI panics when a
+        // picture goes before its upload. The scene being built is presented by
+        // the end of the next tick, and the uploads with it; the one after is safe.
+        let retired = std::mem::take(&mut self.retired);
+        if !retired.is_empty() {
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    for image in retired {
+                        cx.drop_image(image, Some(window));
+                    }
+                });
+            });
         }
         self.image_painted = self.image.is_some();
         self.engine.painted();
