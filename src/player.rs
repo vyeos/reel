@@ -11,7 +11,7 @@ use gpui::{prelude::*, *};
 
 use crate::clip;
 use crate::crop::{self, Aspect, Handle, Rect, Region};
-use crate::engine::{Command, CommandSender, Engine, Snapshot, Status};
+use crate::engine::{self, Command, CommandSender, Engine, Snapshot, Status};
 use crate::family::panel::{Closed, Page, Settings};
 use crate::frame::{frame_path, with_png_extension, write_png};
 use crate::keys;
@@ -231,10 +231,13 @@ impl Player {
 
         // Backends that live on the UI thread (macOS) are driven from here, at
         // the pace they ask for. Elsewhere `pump` returns `None` at once.
+        // A command cuts the wait short, so it acts at once.
+        let kicked = engine.kicked();
         let driver = cx.spawn(async move |this, cx| {
             loop {
                 let Ok(Some(next)) = this.update(cx, |player, _| player.engine.pump()) else { break };
-                cx.background_executor().timer(next).await;
+                let timer = cx.background_executor().timer(next);
+                engine::first_of(timer, async { let _ = kicked.recv_async().await; }).await;
             }
         });
 
@@ -306,7 +309,7 @@ impl Player {
 
     fn pull(&mut self, cx: &mut Context<Self>) {
         let snap = self.engine.shared.state.lock().unwrap().clone();
-        let frame = self.engine.shared.frame.lock().unwrap().take();
+        let frame = self.engine.take_frame();
         if let Some(frame) = frame {
             if let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.data) {
                 let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
@@ -596,14 +599,15 @@ impl Player {
         // The clip is saved turned and cropped the way it is shown.
         let rotation = self.rotation;
         let crop = self.crop;
-        let suggested = clip::suggested_path(&source, has_video);
+        let mode = clip::Mode::Exact;
+        let suggested = clip::suggested_path(&source, has_video, mode);
         let dir = suggested.parent().map(Path::to_path_buf).unwrap_or_default();
         let name = suggested.file_name().map(|n| n.to_string_lossy().into_owned());
         let answer = cx.prompt_for_new_path(&dir, name.as_deref());
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = answer.await else { return };
-            let dest = clip::with_clip_extension(path, has_video);
-            let request = clip::Request { source, dest, start: range.start, end: range.end, rotation, crop };
+            let dest = clip::with_clip_extension(path, &source, has_video, mode);
+            let request = clip::Request { source, dest, start: range.start, end: range.end, rotation, crop, mode };
             this.update(cx, |player, cx| player.start_export(request, ExportKind::Save, cx)).ok();
         })
         .detach();
@@ -613,7 +617,8 @@ impl Player {
     pub(crate) fn trim_file(&mut self, cx: &mut Context<Self>) {
         let (Some(range), Some(source)) = (self.exportable(), self.source.clone()) else { return };
         let has_video = self.snap.has_video;
-        let target = clip::trimmed_path(&source, has_video);
+        let mode = clip::Mode::Exact;
+        let target = clip::trimmed_path(&source, has_video, mode);
         let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let name = file_name(&source);
         if target != source && target.exists() {
@@ -645,11 +650,12 @@ impl Player {
             detail: detail.into(),
             request: clip::Request {
                 source: source.clone(),
-                dest: clip::trim_scratch_path(&source, has_video),
+                dest: clip::trim_scratch_path(&source, has_video, mode),
                 start: range.start,
                 end: range.end,
                 rotation: self.rotation,
                 crop: self.crop,
+                mode,
             },
             original: source,
             target,
@@ -703,7 +709,7 @@ impl Player {
         let Some(outcome) = outcome else { return false };
         let export = self.export.take().unwrap();
         match outcome {
-            clip::Outcome::Done => match export.kind {
+            clip::Outcome::Done(_) => match export.kind {
                 ExportKind::Save => {
                     self.clip_note = Some(ClipNote::Saved(export.dest));
                     self.show_osd("Clip saved", cx);

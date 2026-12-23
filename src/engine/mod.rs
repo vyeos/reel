@@ -7,10 +7,12 @@
 //!
 //! Every backend demuxes, decodes (in hardware where the OS can), plays audio and
 //! keeps A/V in sync itself. What they all hand the UI is the same: the newest
-//! frame as BGRA pixels, already scaled to the size it is shown at and rotated,
-//! plus a [`Snapshot`] of the playback state.
+//! frame as BGRA pixels, already scaled to the size it is shown at, cropped and
+//! rotated, plus a [`Snapshot`] of the playback state. Subtitles are read by Reel
+//! itself ([`subtitles`]), so they are the same everywhere; the UI draws them.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,6 +23,7 @@ use crate::crop::Region;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+mod subtitles;
 #[cfg(windows)]
 mod windows;
 
@@ -40,8 +43,19 @@ pub enum Status {
     Error(String),
 }
 
+/// A sound or subtitle track that can be picked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    /// Ready to show: "English", "Commentary (English)", "Track 2", "holiday.srt".
+    pub name: String,
+    /// Language code as the file gives it, when it does.
+    pub language: Option<String>,
+    /// False for subtitles stored as pictures (Blu-ray, DVD), which can't be shown.
+    pub readable: bool,
+}
+
 /// Everything the UI needs to know about playback, published by the backend.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub status: Status,
     pub duration: f64,
@@ -54,17 +68,45 @@ pub struct Snapshot {
     pub video_size: (u32, u32),
     /// Frames per second of the picture; 0 when unknown (or there is no picture).
     pub frame_rate: f64,
+    pub audio_tracks: Arc<[Track]>,
+    /// The track playing, an index into `audio_tracks`.
+    pub audio_track: usize,
+    /// The file's own subtitles, then `.srt` files found beside it or added.
+    pub subtitle_tracks: Arc<[Track]>,
+    /// The subtitles shown, an index into `subtitle_tracks`; `None` when off.
+    pub subtitle_track: Option<usize>,
+    /// The subtitle to draw over the picture now: plain text, lines split by `\n`.
+    pub subtitle: Option<Arc<str>>,
+    /// Why subtitles that were asked for can't be shown.
+    pub subtitle_error: Option<String>,
+}
+
+impl Snapshot {
+    /// Whether the UI has something new to show compared to `last`. While
+    /// playing, the position alone doesn't count: frames and a slow clock carry it.
+    fn news(&self, last: &Snapshot, playing: bool) -> bool {
+        if playing {
+            let last = Snapshot { position: self.position, ..last.clone() };
+            *self != last
+        } else {
+            self != last
+        }
+    }
 }
 
 #[derive(Debug)]
 pub enum Command {
     Open(PathBuf),
+    /// Opens a file and starts playing at a time (seconds), without showing the start first.
+    OpenAt(PathBuf, f64),
     Play,
     Pause,
     /// Absolute seek. `fast` seeks to the nearest keyframe (used while scrubbing).
     Seek { to: f64, fast: bool },
     SeekBy(f64),
     FrameStep,
+    /// Pauses and goes back one frame.
+    FrameBack,
     SetRate(f64),
     SetVolume(f64),
     SetMuted(bool),
@@ -72,23 +114,29 @@ pub enum Command {
     /// Size in device pixels of the area the video is shown in.
     SetViewport(u32, u32),
     /// Shows (and captures) only this part of the picture, or all of it. Frames
-    /// come out cropped, then rotated. Only the Windows backend acts on it (see
-    /// [`crate::crop::SUPPORTED`]).
+    /// come out cropped, then rotated.
     SetCrop(Option<Region>),
-    /// Sends back the frame on screen at the video's own size, turned the way it
-    /// is shown. A backend that can't (only Windows can for now) drops the sender
-    /// without answering, and the UI saves the frame it shows instead.
+    /// Sends back the frame on screen at the video's own size, cropped and turned
+    /// the way it is shown. A backend that has no frame drops the sender without
+    /// answering, and the UI saves the frame it shows instead.
     Capture(flume::Sender<Frame>),
     /// Lets go of the open file so it can be replaced on disk, and waits in the
-    /// loading state for the next `Open`. Only the Windows backend acts on it
-    /// (trimming, its only user, is Windows-only for now).
+    /// loading state for the next `Open`.
     Release,
+    /// Plays another of `Snapshot::audio_tracks`.
+    SetAudioTrack(usize),
+    /// Shows one of `Snapshot::subtitle_tracks`, or none.
+    SetSubtitleTrack(Option<usize>),
+    /// Adds a subtitle file to the tracks and shows it.
+    AddSubtitles(PathBuf),
 }
 
 #[allow(dead_code)] // `Event` is only sent by the Windows backend.
 pub(crate) enum Msg {
     Cmd(Command),
     Event(u32),
+    /// Something the engine asked for on another thread is there.
+    Nudge,
     Quit,
 }
 
@@ -97,26 +145,59 @@ pub struct Shared {
     /// Latest frame not yet picked up by the UI. Only ever one: if the UI is
     /// late, the stale frame is replaced instead of queued.
     pub frame: Mutex<Option<Frame>>,
+    /// Frames handed over since the window was last drawn; see [`Shared::unseen`].
+    undrawn: AtomicU32,
 }
+
+/// The value of `Shared::undrawn` until the UI has drawn once: nothing to go by yet.
+const NEVER_DRAWN: u32 = u32::MAX;
 
 impl Shared {
     fn new() -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(Snapshot::default()), frame: Mutex::new(None) })
+        Arc::new(Self {
+            state: Mutex::new(Snapshot::default()),
+            frame: Mutex::new(None),
+            undrawn: AtomicU32::new(NEVER_DRAWN),
+        })
+    }
+
+    /// Hands a frame to the UI, replacing one it has not picked up.
+    fn put_frame(&self, frame: Frame) {
+        *self.frame.lock().unwrap() = Some(frame);
+        let one_more = |n| if n < NEVER_DRAWN - 1 { Some(n + 1) } else { None };
+        let _ = self.undrawn.try_update(Ordering::Relaxed, Ordering::Relaxed, one_more);
+    }
+
+    /// Whether frames are going nowhere: the window stopped drawing them (it is
+    /// hidden, minimised or covered). The backend then only makes one now and
+    /// then, which is how it finds out that the window is back.
+    fn unseen(&self) -> bool {
+        const PATIENCE: u32 = 6;
+        (PATIENCE..NEVER_DRAWN).contains(&self.undrawn.load(Ordering::Relaxed))
     }
 }
 
+/// How often a hidden window still gets a frame, in case it is back.
+const UNSEEN_INTERVAL: Duration = Duration::from_millis(250);
+
 /// A cheap handle that can send commands from anywhere (e.g. paint callbacks).
 #[derive(Clone)]
-pub struct CommandSender(Sender<Msg>);
+pub struct CommandSender {
+    tx: Sender<Msg>,
+    kick: flume::Sender<()>,
+}
 
 impl CommandSender {
     pub fn send(&self, command: Command) {
-        let _ = self.0.send(Msg::Cmd(command));
+        let _ = self.tx.send(Msg::Cmd(command));
+        let _ = self.kick.try_send(());
     }
 }
 
 pub struct Engine {
     tx: Sender<Msg>,
+    kick: flume::Sender<()>,
+    kicked: flume::Receiver<()>,
     pub shared: Arc<Shared>,
     #[cfg(not(target_os = "macos"))]
     thread: Option<std::thread::JoinHandle<()>>,
@@ -132,6 +213,7 @@ impl Engine {
     pub fn spawn(wake: flume::Sender<()>) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Shared::new();
+        let (kick, kicked) = flume::bounded(1);
 
         #[cfg(not(target_os = "macos"))]
         {
@@ -148,22 +230,40 @@ impl Engine {
                     .spawn(move || run(rx, tx, shared, wake))
                     .expect("failed to start media engine thread")
             };
-            Self { tx, shared, thread: Some(thread) }
+            Self { tx, kick, kicked, shared, thread: Some(thread) }
         }
 
         #[cfg(target_os = "macos")]
         {
             let backend = std::cell::RefCell::new(macos::Backend::new(shared.clone(), wake));
-            Self { tx, shared, backend, rx }
+            Self { tx, kick, kicked, shared, backend, rx }
         }
     }
 
     pub fn send(&self, command: Command) {
         let _ = self.tx.send(Msg::Cmd(command));
+        let _ = self.kick.try_send(());
     }
 
     pub fn sender(&self) -> CommandSender {
-        CommandSender(self.tx.clone())
+        CommandSender { tx: self.tx.clone(), kick: self.kick.clone() }
+    }
+
+    /// The newest frame, if there is one the UI hasn't taken yet.
+    pub fn take_frame(&self) -> Option<Frame> {
+        self.shared.frame.lock().unwrap().take()
+    }
+
+    /// Tells the engine the window was drawn. While it isn't (hidden, minimised),
+    /// the engine stops making frames and the sound goes on.
+    pub fn painted(&self) {
+        self.shared.undrawn.store(0, Ordering::Relaxed);
+    }
+
+    /// Signalled when a command is waiting, so a backend that is pumped can act
+    /// on it at once instead of at its next turn (see [`first_of`]).
+    pub fn kicked(&self) -> flume::Receiver<()> {
+        self.kicked.clone()
     }
 
     /// Backends that must run on the UI thread (macOS) do their work here, and
@@ -197,6 +297,15 @@ impl Drop for Engine {
     }
 }
 
+/// Finishes with whichever of the two is ready first.
+pub async fn first_of(a: impl Future<Output = ()>, b: impl Future<Output = ()>) {
+    let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
+    std::future::poll_fn(|cx| {
+        if a.as_mut().poll(cx).is_ready() { std::task::Poll::Ready(()) } else { b.as_mut().poll(cx) }
+    })
+    .await
+}
+
 fn publish_error(shared: &Shared, wake: &flume::Sender<()>, message: String) {
     shared.state.lock().unwrap().status = Status::Error(message);
     let _ = wake.try_send(());
@@ -219,6 +328,17 @@ fn output_size(display: (u32, u32), viewport: (u32, u32), rotation: u16) -> (u32
     // Even sizes keep every scaler (and chroma subsampling) happy.
     let even = |v: f64| ((v.round() as u32).max(2) + 1) & !1;
     (even(dw as f64 * scale), even(dh as f64 * scale))
+}
+
+/// Display size of the part of the picture that is shown.
+fn cropped_size((w, h): (u32, u32), crop: Option<Region>) -> (u32, u32) {
+    match crop {
+        Some(c) => (
+            ((w as f32 * (c.right - c.left)).round() as u32).max(2),
+            ((h as f32 * (c.bottom - c.top)).round() as u32).max(2),
+        ),
+        None => (w, h),
+    }
 }
 
 /// Copies a BGRA surface into a tightly packed buffer, rotating clockwise by

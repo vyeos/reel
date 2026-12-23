@@ -82,10 +82,9 @@ impl Render for Player {
             }))
             .on_action(cx.listener(|this, _: &FrameBack, _, cx| {
                 if this.ready() {
-                    this.engine.send(Command::Pause);
+                    this.engine.send(Command::FrameBack);
                     this.snap.paused = true;
-                    let fps = if this.snap.frame_rate > 0.0 { this.snap.frame_rate } else { 30.0 };
-                    this.seek_by(-1.0 / fps, cx);
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &Restart, _, cx| {
