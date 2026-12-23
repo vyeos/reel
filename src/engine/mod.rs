@@ -310,6 +310,7 @@ pub async fn first_of(a: impl Future<Output = ()>, b: impl Future<Output = ()>) 
     .await
 }
 
+#[cfg(not(target_os = "macos"))]
 fn publish_error(shared: &Shared, wake: &flume::Sender<()>, message: String) {
     let mut state = shared.state.lock().unwrap();
     (state.status, state.opened) = (Status::Error(message), u32::MAX);

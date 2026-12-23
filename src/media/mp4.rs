@@ -1131,6 +1131,36 @@ fn turned(tkhd: &[u8], degrees: u16) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Says that each AAC packet needs the one before it to come out right. Without this,
+/// AVFoundation doesn't take a track's edit list at its word: it leaves out another
+/// 2112 samples, and the sound is 44 ms early (Apple's TN2258).
+fn rolls(stsd: &[u8], count: u32) -> Option<Vec<u8>> {
+    if stsd.get(12..16)? != b"mp4a" {
+        return None;
+    }
+    let group = [&[1, 0, 0, 0][..], b"roll", &2u32.to_be_bytes(), &1u32.to_be_bytes(), &(-1i16).to_be_bytes()];
+    let members = [&[0; 4][..], b"roll", &1u32.to_be_bytes(), &count.to_be_bytes(), &1u32.to_be_bytes()];
+    Some([boxed(b"sgpd", &group), boxed(b"sbgp", &members)].concat())
+}
+
+/// A sound track's boxes with [`rolls`], if it has none yet.
+fn with_rolls(trak: &[u8], count: u32) -> Vec<u8> {
+    fn inside(data: &[u8], path: &[&Name], count: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (name, body) in boxes(data) {
+            match path.split_first() {
+                Some((next, rest)) if name == **next => put(&mut out, &name, &inside(body, rest, count)),
+                _ => put(&mut out, &name, body),
+            }
+        }
+        if path.is_empty() && child(data, b"sgpd").is_none() {
+            out.extend(child(data, b"stsd").and_then(|stsd| rolls(stsd, count)).unwrap_or_default());
+        }
+        out
+    }
+    inside(trak, &[b"mdia", b"minf", b"stbl"], count)
+}
+
 /// The sample tables (`stbl`) for samples laid out in `chunks`.
 fn tables(stsd: &[u8], samples: &[Sample], chunks: &[Chunk], wide: bool) -> Vec<u8> {
     let mut out = Vec::new();
@@ -1175,6 +1205,7 @@ fn tables(stsd: &[u8], samples: &[Sample], chunks: &[Chunk], wide: bool) -> Vec<
 
     let each = |s: &Sample| s.size / s.count;
     let count: u32 = samples.iter().map(|s| s.count).sum();
+    out.extend(rolls(stsd, count).unwrap_or_default());
     let mut sizes = vec![0; 4];
     match samples.first().map(each).filter(|&first| samples.iter().all(|s| each(s) == first)) {
         Some(size) => sizes.extend([size, count].iter().flat_map(|v| v.to_be_bytes())),
@@ -1267,6 +1298,14 @@ pub fn finish(path: &Path, turn: u16, sounds: &[Track], warmup: u32, subtitles: 
                 let sound = handler == Some(b"soun");
                 let label = if sound { sounds.next() } else { None };
                 let turn = if handler == Some(b"vide") { turn } else { 0 };
+                let rolling;
+                let content = if sound {
+                    let samples = read_samples(&read_trak(content, movie.timescale)?)?;
+                    rolling = with_rolls(content, samples.iter().map(|s| s.count).sum());
+                    &rolling[..]
+                } else {
+                    content
+                };
                 let skipped = if sound { skip_edit(content, movie.timescale, warmup)? } else { None };
                 put(&mut body, &name, &relabel(content, label, turn, skipped).ok_or_else(damaged)?);
             }
@@ -1300,9 +1339,9 @@ fn pack_language(language: Option<&str>) -> [u8; 2] {
 }
 
 /// An edit list that leaves out the first `skip` samples of a sound track, and how
-/// long the track then is.
+/// long the track then is. `None` when the one it has will do.
 fn skip_edit(trak: &[u8], movie_scale: u32, skip: u32) -> io::Result<Option<(Vec<u8>, u64)>> {
-    if skip == 0 {
+    if skip == 0 && child(trak, b"edts").is_some() {
         return Ok(None);
     }
     let trak = read_trak(trak, movie_scale)?;
@@ -1493,7 +1532,10 @@ pub mod testing {
         let minf = [header, boxed(b"dinf", &[&boxed(b"dref", &[&dref])]), boxed(b"stbl", &[&stbl])].concat();
         let named = Some(name).filter(|n| !n.is_empty());
         let mdia = [boxed(b"mdhd", &[&mdhd]), boxed(b"hdlr", &[&hdlr(handler, named)]), boxed(b"minf", &[&minf])].concat();
-        [boxed(b"tkhd", &[&turned(&tkhd, turn).unwrap()]), boxed(b"mdia", &[&mdia])].concat()
+        // Without an edit list, macOS would take the start of the sound for silence.
+        let edts = boxed(b"edts", &[&boxed(b"elst", &[&elst(&[(u64::from(whole), 0)])])]);
+        let edts = if handler == b"soun" { edts } else { Vec::new() };
+        [boxed(b"tkhd", &[&turned(&tkhd, turn).unwrap()]), edts, boxed(b"mdia", &[&mdia])].concat()
     }
 
     pub fn file(spec: &Spec) -> Vec<u8> {

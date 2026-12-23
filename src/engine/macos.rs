@@ -63,6 +63,10 @@ pub(crate) struct Backend {
     own_turn: u16,
     /// Part of the picture that is shown, as it plays (upright).
     crop: Option<Region>,
+    /// When the frame on screen is due, in seconds.
+    frame_time: f64,
+    /// The player was told to step, and its frame isn't here yet.
+    stepping: bool,
     subtitles: Subtitles,
     /// Newest buffer, kept while paused so a rotation can be redrawn. Let go
     /// while playing, where the next one comes a frame later anyway: holding
@@ -104,6 +108,8 @@ impl Backend {
             held: false,
             own_turn: 0,
             crop: None,
+            frame_time: 0.0,
+            stepping: false,
             subtitles: Subtitles::new(move || {
                 let _ = kick.try_send(());
             }),
@@ -150,6 +156,8 @@ impl Backend {
         self.start_at = None;
         self.held = false;
         self.own_turn = 0;
+        self.frame_time = 0.0;
+        self.stepping = false;
         let opened = self.snapshot.opened;
         self.snapshot = Snapshot { status: Status::Loading, opened, paused: true, ..Default::default() };
         *self.shared.frame.lock().unwrap() = None;
@@ -229,13 +237,24 @@ impl Backend {
         }
     }
 
+    /// Pauses and goes a frame on (1) or back (-1).
     fn step(&mut self, frames: isize) {
-        unsafe {
-            self.player.pause();
-            if let Some(item) = &self.item {
-                item.stepByCount(frames);
-            }
+        let Some(item) = self.item.clone() else { return };
+        let frame = 1.0 / if self.snapshot.frame_rate > 0.0 { self.snapshot.frame_rate } else { 30.0 };
+        unsafe { self.player.pause() };
+        let still = self.pending_seek.is_none() && self.refine.is_none() && !self.seeking.load(Ordering::Acquire);
+        let off = unsafe { item.currentTime().seconds() } - self.frame_time;
+        if still && (self.stepping || off.abs() < 0.1 * frame) {
+            self.stepping = true;
+            unsafe { item.stepByCount(frames) };
+            return;
         }
+        // The player steps from the time it is at, which may be in the middle of a frame
+        // and would take it one too far. So go to where the wanted frame starts, or a
+        // hair later: rounding must not end up on the one before.
+        let from = if still { self.frame_time } else { self.target() };
+        self.refine = None;
+        self.pending_seek = Some((from + (frames as f64 + 0.02) * frame, false));
     }
 
     /// Where playback is going, or is.
@@ -353,8 +372,13 @@ impl Backend {
             if let Some(output) = self.output.as_ref().filter(|_| !self.held && !(hidden && self.last_frame.elapsed() < UNSEEN_INTERVAL)) {
                 let now = item.currentTime();
                 if output.hasNewPixelBufferForItemTime(now) {
-                    if let Some(buffer) = output.copyPixelBufferForItemTime_itemTimeForDisplay(now, std::ptr::null_mut()) {
+                    let mut due = now;
+                    if let Some(buffer) = output.copyPixelBufferForItemTime_itemTimeForDisplay(now, &mut due) {
                         self.last_buffer = Some(buffer);
+                        if due.seconds().is_finite() {
+                            self.frame_time = due.seconds();
+                        }
+                        self.stepping = false;
                         self.redraw = true;
                     }
                 }
@@ -448,7 +472,8 @@ impl Backend {
         unsafe {
             let tolerance = if fast { kCMTimePositiveInfinity } else { kCMTimeZero };
             self.player.seekToTime_toleranceBefore_toleranceAfter_completionHandler(
-                CMTime::with_seconds(to, 600),
+                // Fine enough for the start of a frame at any common rate.
+                CMTime::with_seconds(to, 600_000),
                 tolerance,
                 tolerance,
                 &done,
