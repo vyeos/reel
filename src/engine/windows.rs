@@ -39,18 +39,6 @@ use crate::media::order::{self, Listed};
 use crate::media::{self, Kind};
 
 const NO_SOUND_DEVICE: &str = "This computer has nothing to play sound on. Connect speakers or headphones and open the file again.";
-// TRACE: temporary.
-fn trace(text: std::fmt::Arguments) {
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    println!("TRACE {:6} {text}", START.get_or_init(Instant::now).elapsed().as_millis());
-}
-/// Which test frame a picture is, by its first two rows of areas: a cheap sum.
-fn mark(frame: &Frame) -> String {
-    let at = |x: usize| frame.data[(4 * frame.width as usize + x) * 4 + 1];
-    let bits: String = (0..frame.width as usize).step_by(8).map(|x| if at(x) > 128 { '1' } else { '0' }).collect();
-    bits
-}
-
 /// How long after a command or a seek its picture is looked for at every vblank.
 const SETTLE: Duration = Duration::from_millis(600);
 /// How long the seek to where a file starts may take before it is asked for again.
@@ -600,9 +588,6 @@ impl Backend {
             _ => Instant::now() + SETTLE,
         };
         let event = MF_MEDIA_ENGINE_EVENT(event as i32);
-        if event != MF_MEDIA_ENGINE_EVENT_TIMEUPDATE {
-            unsafe { trace(format_args!("event {} at {:.4} sk {} pz {}", event.0, self.engine.GetCurrentTime(), self.engine.IsSeeking().as_bool(), self.engine.IsPaused().as_bool())); }
-        }
         unsafe {
             match event {
                 MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA => {
@@ -721,7 +706,6 @@ impl Backend {
             for (n, &stream) in self.sounds.iter().enumerate() {
                 let _ = self.engine.SetStreamSelection(stream, n == track);
             }
-            trace(format_args!("apply {track} at {:.4}", self.engine.GetCurrentTime()));
             if self.engine.ApplyStreamSelections().is_ok() {
                 (self.switched, self.repeats, self.unsteady) = (Some(Instant::now()), 0, true);
                 self.snapshot.audio_track = track;
@@ -803,8 +787,7 @@ impl Backend {
                         None if fast => (to, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE),
                         None => (to, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL),
                     };
-                    let done = self.engine.SetCurrentTimeEx(to, mode);
-                    trace(format_args!("seek {to:.4} {done:?} repeats {}", self.repeats));
+                    let _ = self.engine.SetCurrentTimeEx(to, mode);
                     self.pictured = false;
                     self.seeked_at = Instant::now();
                     self.sought = Some(to).filter(|_| mode == MF_MEDIA_ENGINE_SEEK_MODE_NORMAL);
@@ -844,9 +827,6 @@ impl Backend {
                 let mut pts = 0i64;
                 let hr = (Interface::vtable(&self.engine).base__.OnVideoStreamTick)(Interface::as_raw(&self.engine), &mut pts);
                 // S_OK means a new frame is ready; S_FALSE means nothing new.
-                if hr.0 != 1 {
-                    trace(format_args!("tick {:x} pts {:.4} at {:.4} sk {} held {:?} pictured {}", hr.0, pts as f64 / 1e7, self.engine.GetCurrentTime(), self.engine.IsSeeking().as_bool(), self.held, self.pictured));
-                }
                 if hr.0 == 0 {
                     self.has_frame = true;
                     self.passing = None;
@@ -868,9 +848,7 @@ impl Backend {
                 }
                 if self.held.is_none() && !self.hide && (hr.0 == 0 || (self.redraw && self.has_frame)) {
                     self.redraw = false;
-                    let read = self.read_frame();
-                    trace(format_args!("read hr {:x} {:?}", hr.0, read.as_ref().map(mark)));
-                    if let Some(frame) = read {
+                    if let Some(frame) = self.read_frame() {
                         self.shared.put_frame(frame);
                         new_frame = true;
                     }
@@ -976,12 +954,9 @@ impl Backend {
             let border = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
             // The source rect crops on the GPU, in the picture's own orientation.
             let src = self.crop.map(|c| MFVideoNormalizedRect { left: c.left, top: c.top, right: c.right, bottom: c.bottom });
-            let done = self.engine
-                .TransferVideoFrame(&targets.render_target, src.as_ref().map(|s| s as *const _), &dst, Some(&border));
-            if done.is_err() {
-                trace(format_args!("transfer {done:?}"));
-            }
-            done.ok()?;
+            self.engine
+                .TransferVideoFrame(&targets.render_target, src.as_ref().map(|s| s as *const _), &dst, Some(&border))
+                .ok()?;
             self.context.CopyResource(&targets.staging, &targets.render_target);
 
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
