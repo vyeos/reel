@@ -128,6 +128,11 @@ pub struct Player {
     pub(crate) viewport: Rc<Cell<(u32, u32)>>,
 
     pub(crate) menu: Option<Menu>,
+    /// The row of that menu the arrow keys are on, counted with the headings and
+    /// lines between, and what has the keys meanwhile.
+    pub(crate) menu_at: Option<usize>,
+    pub(crate) menu_focus: FocusHandle,
+    pub(crate) menu_scroll: ScrollHandle,
     /// The file-info panel under the name in the title bar.
     pub(crate) info_open: bool,
     /// The look, Reel's own settings, shortcuts and updates (shared with Still and Leaf, see [`crate::family`]).
@@ -246,6 +251,9 @@ impl Player {
             engine,
             commands,
             focus_handle: cx.focus_handle(),
+            menu_at: None,
+            menu_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            menu_scroll: ScrollHandle::new(),
             title: SharedString::default(),
             window_title: SharedString::default(),
             source: None,

@@ -14,6 +14,9 @@ mod crop;
 #[path = "../src/clip/mod.rs"]
 mod clip;
 #[allow(dead_code)]
+#[path = "../src/folder.rs"]
+mod folder;
+#[allow(dead_code)]
 #[path = "../src/media/mod.rs"]
 mod media;
 

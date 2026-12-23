@@ -8,6 +8,11 @@ const VIDEO: &[&str] = &[
 ];
 const SOUND: &[&str] = &["mp3", "m4a", "aac", "flac", "wav", "ogg", "oga", "opus", "wma", "aif", "aiff"];
 
+/// Whether the name says it is a video or sound file.
+pub fn is_media(path: &Path) -> bool {
+    is(path, VIDEO) || is(path, SOUND)
+}
+
 /// The files next to `path` that are of its kind (videos with a video, sound
 /// with sound), itself among them, ordered by name with numbers by value.
 pub fn siblings(path: &Path) -> Vec<PathBuf> {

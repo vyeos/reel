@@ -294,12 +294,16 @@ fn clip_extension_is_added_when_missing() {
     let source = Path::new("a/source.mkv");
     let named = |path: &str, video, mode| with_clip_extension(path.into(), source, video, mode);
     assert_eq!(named("a/b", true, Mode::Exact), PathBuf::from("a/b.mp4"));
-    assert_eq!(named("a/b.mkv", true, Mode::Exact), PathBuf::from("a/b.mkv.mp4"));
+    assert_eq!(named("a/b.mkv", true, Mode::Exact), PathBuf::from("a/b.mp4"));
     assert_eq!(named("a/b.MP4", true, Mode::Exact), PathBuf::from("a/b.MP4"));
     assert_eq!(named("a/song", false, Mode::Exact), PathBuf::from("a/song.m4a"));
     // A fast clip holds the source's own container, whatever the name says.
     assert_eq!(named("a/b.mkv", true, Mode::Fast), PathBuf::from("a/b.mkv"));
-    assert_eq!(named("a/b.mp4", true, Mode::Fast), PathBuf::from("a/b.mp4.mkv"));
+    assert_eq!(named("a/b.mp4", true, Mode::Fast), PathBuf::from("a/b.mkv"));
+    assert_eq!(named("a/b.MP4", true, Mode::Fast), PathBuf::from("a/b.mkv"));
+    // Not every dot is before an extension.
+    assert_eq!(named("a/Holiday 2.0", true, Mode::Fast), PathBuf::from("a/Holiday 2.0.mkv"));
+    assert_eq!(named("a/b.mp4.old", true, Mode::Exact), PathBuf::from("a/b.mp4.old.mp4"));
 }
 
 #[test]

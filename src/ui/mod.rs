@@ -61,8 +61,16 @@ impl Render for Player {
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle_play(cx)))
             .on_action(cx.listener(|this, _: &SeekBack, _, cx| this.seek_step(-1.0, cx)))
             .on_action(cx.listener(|this, _: &SeekForward, _, cx| this.seek_step(1.0, cx)))
-            .on_action(cx.listener(|this, _: &VolumeUp, _, cx| this.nudge_volume(VOLUME_STEP, cx)))
-            .on_action(cx.listener(|this, _: &VolumeDown, _, cx| this.nudge_volume(-VOLUME_STEP, cx)))
+            .on_action(cx.listener(|this, _: &VolumeUp, window, cx| {
+                if !this.step_menu(-1, window, cx) {
+                    this.nudge_volume(VOLUME_STEP, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &VolumeDown, window, cx| {
+                if !this.step_menu(1, window, cx) {
+                    this.nudge_volume(-VOLUME_STEP, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleMute, _, cx| this.toggle_mute(cx)))
             .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))

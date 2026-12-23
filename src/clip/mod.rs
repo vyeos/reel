@@ -403,7 +403,8 @@ pub fn suggested_path(source: &Path, has_video: bool, mode: Mode) -> PathBuf {
 }
 
 /// The save dialog accepts any name: make sure the clip ends up with an extension
-/// that says what it is.
+/// that says what it is. Another video or sound file's gives way to it; anything
+/// else after a dot is part of the name.
 pub fn with_clip_extension(path: PathBuf, source: &Path, has_video: bool, mode: Mode) -> PathBuf {
     let wanted = extension(source, has_video, mode);
     let ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -414,6 +415,8 @@ pub fn with_clip_extension(path: PathBuf, source: &Path, has_video: bool, mode: 
     });
     if ok {
         path
+    } else if crate::folder::is_media(&path) {
+        path.with_extension(wanted)
     } else {
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(".");

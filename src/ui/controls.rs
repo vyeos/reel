@@ -230,16 +230,16 @@ impl Player {
             .child(format_rate(rate));
 
         div().relative().flex_none().child(current).when(open, |d| {
+            let menu = Self::menu_keys(menu("speed-menu"), cx);
             let choices = SPEEDS.iter().rev().enumerate().map(|(i, &speed)| {
                 let label = if speed == 1.0 { "1× Normal".to_string() } else { format_rate(speed) };
-                menu_row(("speed", i), label, Some((speed - rate).abs() < 1e-6), true, None).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.menu = None;
-                        this.set_rate(speed, cx);
-                    },
-                ))
+                let row = menu_row(("speed", i), label, Some((speed - rate).abs() < 1e-6), true, None);
+                self.menu_choice(1 + i, row).on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.set_rate(speed, cx);
+                }))
             });
-            let menu = menu("speed-menu").min_w(px(170.)).child(menu_heading("Playback speed")).children(choices);
+            let menu = menu.min_w(px(170.)).child(menu_heading("Playback speed")).children(choices);
             d.child(popover(Corner::TopLeft, Corner::BottomLeft, menu))
         })
     }
@@ -259,10 +259,11 @@ impl Player {
 
     fn render_tracks_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let snap = &self.snap;
+        let first = subtitles_from(snap.audio_tracks.len());
         let sounds = snap.audio_tracks.iter().enumerate().filter(|_| snap.audio_tracks.len() > 1);
         let sounds: Vec<_> = sounds
             .map(|(i, track)| {
-                menu_row(("sound", i), track.name.clone(), Some(i == snap.audio_track), true, None)
+                self.menu_choice(1 + i, menu_row(("sound", i), track.name.clone(), Some(i == snap.audio_track), true, None))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_audio_track(i, cx)))
             })
             .collect();
@@ -273,35 +274,100 @@ impl Player {
             .map(|(i, track)| {
                 let row = |name: String| menu_row(("subtitles", i), name, Some(snap.subtitle_track == Some(i)), track.readable, None);
                 if track.readable {
-                    row(track.name.clone()).on_click(cx.listener(move |this, _, _, cx| this.set_subtitle_track(Some(i), cx)))
+                    self.menu_choice(first + 2 + i, row(track.name.clone())).on_click(cx.listener(move |this, _, _, cx| this.set_subtitle_track(Some(i), cx)))
                 } else {
                     row(format!("{} (pictures, can't be shown)", track.name))
                 }
             })
             .collect();
-        menu("tracks-menu")
+        Self::menu_keys(menu("tracks-menu"), cx)
             .min_w(px(220.))
             .max_w(px(360.))
             .max_h(px(380.))
             .overflow_y_scroll()
+            .track_scroll(&self.menu_scroll)
             .when(!sounds.is_empty(), |d| d.child(menu_heading("Sound")).children(sounds).child(menu_separator()))
             .child(menu_heading("Subtitles"))
             .child(
-                menu_row("subtitles-off", "Off", Some(snap.subtitle_track.is_none()), true, None)
+                self.menu_choice(first + 1, menu_row("subtitles-off", "Off", Some(snap.subtitle_track.is_none()), true, None))
                     .on_click(cx.listener(|this, _, _, cx| this.set_subtitle_track(None, cx))),
             )
             .children(subtitles)
             .child(menu_separator())
             .child(
-                menu_row("subtitles-load", "Load subtitles…", Some(false), true, None)
+                self.menu_choice(first + 3 + snap.subtitle_tracks.len(), menu_row("subtitles-load", "Load subtitles…", Some(false), true, None))
                     .on_click(cx.listener(|this, _, _, cx| this.prompt_subtitles(cx))),
             )
     }
 
     fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = (self.menu != Some(menu)).then_some(menu);
+        self.menu_at = None;
         cx.notify();
     }
+
+    /// The row at `at` of the open menu: it has the keys while the arrows are on it.
+    fn menu_choice(&self, at: usize, row: Stateful<Div>) -> Stateful<Div> {
+        if self.menu_at == Some(at) { row.track_focus(&self.menu_focus) } else { row }
+    }
+
+    /// While the arrows are in a menu, Tab goes on in it and Esc closes it.
+    fn menu_keys(menu: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        menu.on_action(cx.listener(|this, _: &focus::Next, window, cx| _ = this.step_menu(1, window, cx)))
+            .on_action(cx.listener(|this, _: &focus::Previous, window, cx| _ = this.step_menu(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &focus::Back, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+    }
+
+    /// Goes to the next (1) or previous (-1) row of the open menu, round at the
+    /// ends. False without a menu: the arrows are the player's then.
+    pub(super) fn step_menu(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let rows = match self.menu {
+            None => return false,
+            Some(Menu::Speed) => (1..=SPEEDS.len()).collect(),
+            Some(Menu::Tracks) => {
+                let readable: Vec<bool> = self.snap.subtitle_tracks.iter().map(|t| t.readable).collect();
+                track_rows(self.snap.audio_tracks.len(), &readable)
+            }
+        };
+        let from = self.menu_at.filter(|_| self.menu_focus.is_focused(window));
+        let at = next_row(&rows, from, step);
+        self.menu_at = Some(at);
+        if self.menu == Some(Menu::Tracks) {
+            self.menu_scroll.scroll_to_item(at);
+        }
+        self.menu_focus.focus(window);
+        cx.notify();
+        true
+    }
+}
+
+/// Where the "Subtitles" heading is in the tracks menu: after the sound tracks,
+/// their heading and a line, which are there only with a choice of them.
+fn subtitles_from(sounds: usize) -> usize {
+    if sounds > 1 { sounds + 2 } else { 0 }
+}
+
+/// The rows of the tracks menu that can be chosen, counted with everything in it.
+fn track_rows(sounds: usize, readable: &[bool]) -> Vec<usize> {
+    let first = subtitles_from(sounds);
+    let sounds = if sounds > 1 { 1..sounds + 1 } else { 0..0 };
+    let subtitles = readable.iter().enumerate().filter(|(_, readable)| **readable).map(|(i, _)| first + 2 + i);
+    // "Off" before them; a line and "Load subtitles" after.
+    sounds.chain([first + 1]).chain(subtitles).chain([first + 3 + readable.len()]).collect()
+}
+
+/// The row after or before `from`, round at the ends. `rows` has at least one.
+fn next_row(rows: &[usize], from: Option<usize>, step: isize) -> usize {
+    let count = rows.len() as isize;
+    let next = match from.and_then(|from| rows.iter().position(|row| *row == from)) {
+        Some(at) => at as isize + step,
+        None if step > 0 => 0,
+        None => count - 1,
+    };
+    rows[next.rem_euclid(count) as usize]
 }
 
 /// A slider's round white knob at `at` (0 to 1) of a slider `height` tall:
@@ -319,4 +385,21 @@ pub(super) fn knob(at: f32, height: f32, held: bool) -> Div {
         .border_1()
         .border_color(theme::knob_edge())
         .opacity(if held { 1.0 } else { 0.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_row, track_rows};
+
+    #[test]
+    fn arrows_stop_at_what_can_be_chosen() {
+        // Sound, A, B, line, Subtitles, Off, 0, 1 (pictures), 2, line, Load.
+        let rows = track_rows(2, &[true, false, true]);
+        assert_eq!(rows, [1, 2, 5, 6, 8, 10]);
+        // One sound track is no choice: Subtitles, Off, line, Load.
+        assert_eq!(track_rows(1, &[]), [1, 3]);
+        assert_eq!((next_row(&rows, None, 1), next_row(&rows, None, -1)), (1, 10));
+        assert_eq!((next_row(&rows, Some(6), 1), next_row(&rows, Some(5), -1)), (8, 2));
+        assert_eq!((next_row(&rows, Some(10), 1), next_row(&rows, Some(1), -1)), (1, 10));
+    }
 }

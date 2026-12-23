@@ -155,6 +155,8 @@ behind it and plain text.
   but leaves the keys with the content.
 - A right click opens a menu of what can be done there, the shortcut beside
   each row. What can't be done now is dimmed, not left out.
+- In the speed and tracks menus the arrows go from row to row, as in that one,
+  and the volume stays as it is.
 
 The widgets that follow all this are in `src/family/kit.rs`. Use them before
 drawing something new, and change them in every app or in none.
