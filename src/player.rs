@@ -1,6 +1,8 @@
 //! The player: what is open, what it is doing, and how it answers keys and the
 //! pointer. What it looks like is in [`crate::ui`].
 
+mod export;
+
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -13,11 +15,16 @@ use crate::clip;
 use crate::crop::{self, Aspect, Handle, Rect, Region};
 use crate::engine::{self, Command, CommandSender, Engine, Snapshot, Status};
 use crate::family::panel::{Closed, Page, Settings};
-use crate::frame::{frame_path, with_png_extension, write_png};
+use crate::folder;
+use crate::frame::{Picture, frame_path, with_png_extension};
 use crate::keys;
+use crate::memory::{Memory, Sound};
 use crate::prefs::Playback;
+use crate::replace::name;
 use crate::theme;
-use crate::times::{at_most, format_exact};
+use crate::times::{at_most, format_exact, format_time};
+
+pub(crate) use export::{Answer, Ask, ClipNote, ClipRange, Export, ExportKind, Question, Unsaved};
 
 pub(crate) const SPEEDS: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 pub(crate) const VOLUME_STEP: f64 = 0.05;
@@ -26,6 +33,13 @@ const CHROME_HIDE_AFTER: Duration = Duration::from_millis(2200);
 /// Once the pointer has left the window. Not at once: Windows also says it
 /// left when it moves onto the title bar.
 const CHROME_HIDE_LEFT: Duration = Duration::from_millis(350);
+/// How long a message stays; one that says something went wrong is longer to read.
+const OSD_FOR: Duration = Duration::from_millis(1200);
+const OSD_ERROR_FOR: Duration = Duration::from_millis(4500);
+/// How long "Start over" is offered after a long video went on where it was left.
+const RESUMED_FOR: Duration = Duration::from_secs(8);
+/// How often the place in a long video is noted while it plays, in case Reel never gets to close it.
+const PLACE_EVERY: Duration = Duration::from_secs(30);
 #[cfg(windows)]
 pub(crate) const FORMATS: &str = "MP4  MKV  MOV  WEBM  AVI  WMV  M4V  MP3  FLAC";
 #[cfg(target_os = "macos")]
@@ -41,59 +55,8 @@ pub(crate) enum Drag {
     ClipEnd,
 }
 
-/// The marked part of the file, in seconds.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub(crate) struct ClipRange {
-    pub(crate) start: f64,
-    pub(crate) end: f64,
-}
-
-impl ClipRange {
-    pub(crate) fn len(&self) -> f64 {
-        self.end - self.start
-    }
-
-    pub(crate) fn valid(&self) -> bool {
-        self.len() >= clip::MIN_LENGTH
-    }
-
-    /// Moves one end to `at`, pushing the other out of the way if they would cross.
-    pub(crate) fn set(&mut self, end: bool, at: f64, duration: f64) {
-        let at = at.clamp(0.0, duration);
-        if end {
-            self.end = at;
-            if !self.valid() {
-                self.start = 0.0;
-            }
-        } else {
-            self.start = at;
-            if !self.valid() {
-                self.end = duration;
-            }
-        }
-    }
-}
-
-pub(crate) enum ExportKind {
-    Save,
-    /// Replace `original` with the clip, saved as `target` (the same path unless
-    /// the original's container can't be written).
-    Trim { original: PathBuf, target: PathBuf },
-}
-
-pub(crate) struct Export {
-    pub(crate) job: clip::Job,
-    pub(crate) kind: ExportKind,
-    dest: PathBuf,
-}
-
-/// A trim waiting for the user to confirm it.
-pub(crate) struct TrimConfirm {
-    pub(crate) headline: SharedString,
-    pub(crate) detail: SharedString,
-    request: clip::Request,
-    pub(crate) original: PathBuf,
-    target: PathBuf,
+fn is_subtitles(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("srt"))
 }
 
 /// How far from a crop edge or corner (logical pixels) the pointer still grabs it.
@@ -116,11 +79,20 @@ pub(crate) enum CropDrag {
     New { anchor: (f32, f32) },
 }
 
-/// What the clip row says after an export.
-pub(crate) enum ClipNote {
-    Saved(PathBuf),
-    Trimmed,
-    Failed(SharedString),
+/// A menu that is open over the controls.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Menu {
+    Speed,
+    /// Sound and subtitle tracks.
+    Tracks,
+}
+
+/// Where a long file went on from.
+#[derive(Clone, Copy)]
+struct Resumed {
+    seconds: f64,
+    /// The file's length when it was left, to tell whether it is still the same file.
+    duration: f64,
 }
 
 pub struct Player {
@@ -152,7 +124,7 @@ pub struct Player {
     pub(crate) volume_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) viewport: Rc<Cell<(u32, u32)>>,
 
-    pub(crate) speed_menu: bool,
+    pub(crate) menu: Option<Menu>,
     /// The file-info panel under the name in the title bar.
     pub(crate) info_open: bool,
     /// The look, Reel's own settings, shortcuts and updates (shared with Still and Leaf, see [`crate::family`]).
@@ -161,13 +133,31 @@ pub struct Player {
     _settings_events: [Subscription; 3],
     /// Reel's own settings, a page of the Settings window.
     pub(crate) playback: Entity<Playback>,
+    memory: Memory,
+    sound_task: Option<Task<()>>,
+    /// The place the open file went on from, until it is ready and checked.
+    resuming: Option<Resumed>,
+    /// Shown with "Start over" for a while.
+    pub(crate) resumed: Option<f64>,
+    resumed_task: Option<Task<()>>,
+    place_noted: Instant,
+    /// The files in the open file's folder, itself among them.
+    pub(crate) files: Vec<PathBuf>,
+    listing: Option<Task<()>>,
     /// Clip marks; `Some` while the clip row is shown.
     pub(crate) clip: Option<ClipRange>,
+    pub(crate) clip_mode: clip::Mode,
+    /// Where a fast clip would really start, or why there can't be one.
+    pub(crate) fast_start: Option<Result<f64, String>>,
+    fast_task: Option<Task<()>>,
     pub(crate) export: Option<Export>,
-    pub(crate) trim_confirm: Option<TrimConfirm>,
-    /// A trim has been written and is waiting to replace the original.
-    pub(crate) replacing: bool,
+    /// The original a finished trim is taking the place of right now.
+    pub(crate) swapping: Option<PathBuf>,
     pub(crate) clip_note: Option<ClipNote>,
+    /// Questions waiting for an answer, the last on top.
+    pub(crate) asks: Vec<Ask>,
+    /// Closes this window or the app, once nothing is being written.
+    leaving: Option<Box<dyn FnOnce(&mut App)>>,
     /// The applied crop, kept on the picture's own orientation (see [`Region`]).
     pub(crate) crop: Option<Region>,
     pub(crate) crop_edit: Option<CropEdit>,
@@ -241,8 +231,10 @@ impl Player {
             }
         });
 
-        let volume = 0.8;
+        let memory = Memory::new();
+        let Sound { volume, muted } = memory.sound();
         engine.send(Command::SetVolume(volume));
+        engine.send(Command::SetMuted(muted));
 
         let mut player = Self {
             engine,
@@ -257,7 +249,7 @@ impl Player {
             retired: Vec::new(),
             rate: 1.0,
             volume,
-            muted: false,
+            muted,
             rotation: 0,
             drag: None,
             scrub: None,
@@ -265,17 +257,29 @@ impl Player {
             seek_bounds: Rc::default(),
             volume_bounds: Rc::default(),
             viewport: Rc::default(),
-            speed_menu: false,
+            menu: None,
             info_open: false,
             settings,
             settings_open: false,
             _settings_events: settings_events,
             playback,
+            memory,
+            sound_task: None,
+            resuming: None,
+            resumed: None,
+            resumed_task: None,
+            place_noted: Instant::now(),
+            files: Vec::new(),
+            listing: None,
             clip: None,
+            clip_mode: clip::Mode::Exact,
+            fast_start: None,
+            fast_task: None,
             export: None,
-            trim_confirm: None,
-            replacing: false,
+            swapping: None,
             clip_note: None,
+            asks: Vec::new(),
+            leaving: None,
             crop: None,
             crop_edit: None,
             crop_drag: None,
@@ -321,9 +325,20 @@ impl Player {
             self.let_go(cx);
         }
         let finished_playing = !self.snap.ended && snap.ended;
+        let now_ready = !self.ready() && matches!(snap.status, Status::Ready);
+        let trouble = snap.subtitle_error.clone().filter(|e| self.snap.subtitle_error.as_ref() != Some(e));
         self.snap = snap;
         if finished_playing {
             self.reveal_chrome(cx);
+        }
+        if let Some(message) = trouble {
+            self.show_error(message, cx);
+        }
+        if now_ready {
+            self.check_resumed(cx);
+        }
+        if self.playing() && self.place_noted.elapsed() > PLACE_EVERY {
+            self.leave_place(cx);
         }
         cx.notify();
     }
@@ -359,51 +374,220 @@ impl Player {
         format_exact(at_most(seconds, self.snap.duration), self.snap.duration, self.snap.frame_rate)
     }
 
-    pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.title = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.to_string_lossy().into_owned())
-            .into();
-        self.let_go(cx);
-        // A trim in progress would replace the file that was open when it started:
-        // opening something else calls it off. A plain save carries on.
-        if let Some(export) = &self.export
-            && matches!(export.kind, ExportKind::Trim { .. })
-        {
-            export.job.cancel();
+    /// Frames matter while looking for one: paused, stepping or marking a clip.
+    pub(crate) fn to_the_frame(&self) -> bool {
+        self.clip.is_some() || self.ready() && self.snap.paused && !self.snap.ended
+    }
+
+    /// A time on the seek bar: to the frame when that matters, else to the second.
+    pub(crate) fn clock(&self, seconds: f64) -> String {
+        if self.to_the_frame() {
+            self.exact(seconds)
+        } else {
+            format_time(at_most(seconds, self.snap.duration), self.snap.duration)
         }
+    }
+
+    /// Files that were dropped or picked: the first video or sound opens, and
+    /// subtitles go with it or with what is open already.
+    pub fn open_all(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let (subtitles, files): (Vec<_>, Vec<_>) = paths.iter().partition(|p| is_subtitles(p));
+        if let Some(file) = files.first() {
+            self.open((*file).clone(), cx);
+        }
+        match subtitles.first() {
+            Some(_) if self.source.is_none() => self.show_error("Open a video first, then its subtitles", cx),
+            Some(file) => self.engine.send(Command::AddSubtitles((*file).clone())),
+            None => {}
+        }
+    }
+
+    pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.leave_place(cx);
+        self.title = name(&path).into();
+        self.let_go(cx);
+        // An export carries on, and so does a trim: they read their own copy
+        // of the file. Only a trim nobody has agreed to yet is called off.
+        self.asks.retain(|a| !matches!(a.question, Question::Trim { .. }));
         self.source = Some(path.clone());
-        self.trim_confirm = None;
         self.clip = None;
         self.clip_note = None;
+        self.fast_start = None;
+        self.fast_task = None;
         self.snap = Snapshot { status: Status::Loading, paused: true, ..Default::default() };
         self.scrub = None;
         self.drag = None;
-        self.speed_menu = false;
+        self.menu = None;
         self.rotation = 0;
         self.crop = None;
         self.crop_edit = None;
         self.crop_drag = None;
+        self.resuming = None;
+        self.resumed = None;
+        self.list_folder(&path, cx);
+        cx.notify();
+        if self.swapping.as_ref() == Some(&path) {
+            // Its trimmed copy is moving in: that opens once it is there (see `trim_ended`).
+            return;
+        }
         self.engine.send(Command::SetRotation(0));
         self.engine.send(Command::SetCrop(None));
         self.engine.send(Command::SetRate(self.rate));
-        self.engine.send(Command::Open(path));
+        let place = self.memory.place(&path).filter(|_| self.playback.read(cx).resume);
+        match place {
+            Some((seconds, duration)) => {
+                self.resuming = Some(Resumed { seconds, duration });
+                self.engine.send(Command::OpenAt(path, seconds));
+            }
+            None => self.engine.send(Command::Open(path)),
+        }
+    }
+
+    // ----- where long videos were left ---------------------------------------
+
+    /// Once a file that went on from its place is open: says so, or starts it
+    /// from the beginning if it turns out to be another file by the same name.
+    fn check_resumed(&mut self, cx: &mut Context<Self>) {
+        let Some(from) = self.resuming.take() else { return };
+        if (from.duration - self.snap.duration).abs() > 1.0 {
+            return self.restart(cx);
+        }
+        self.resumed = Some(from.seconds);
+        self.resumed_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RESUMED_FOR).await;
+            this.update(cx, |player, cx| {
+                player.resumed = None;
+                cx.notify();
+            })
+            .ok();
+        }));
         cx.notify();
     }
 
+    /// Notes where the open file is, if it is long and that is in the middle.
+    fn leave_place(&mut self, cx: &App) {
+        self.place_noted = Instant::now();
+        let known = self.ready() && self.resuming.is_none() && self.swapping.is_none();
+        if let (true, Some(source)) = (known && self.playback.read(cx).resume, &self.source) {
+            let at = if self.snap.ended { self.snap.duration } else { self.snap.position };
+            self.memory.leave(source, at, self.snap.duration);
+        }
+    }
+
+    /// Everything the next launch should know. Called as Reel closes.
+    pub(crate) fn remember(&mut self, cx: &App) {
+        self.leave_place(cx);
+        self.memory.keep_sound(Sound { volume: self.volume, muted: self.muted });
+    }
+
+    /// Notes the volume once it has stopped changing.
+    fn sound_changed(&mut self, cx: &mut Context<Self>) {
+        self.sound_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            this.update(cx, |player, _| {
+                player.memory.keep_sound(Sound { volume: player.volume, muted: player.muted });
+            })
+            .ok();
+        }));
+    }
+
+    pub(crate) fn restart(&mut self, cx: &mut Context<Self>) {
+        if self.ready() {
+            self.engine.send(Command::Seek { to: 0.0, fast: false });
+            self.snap.position = 0.0;
+            self.snap.ended = false;
+            self.resumed = None;
+            self.reveal_chrome(cx);
+            cx.notify();
+        }
+    }
+
+    // ----- the folder ------------------------------------------------------
+
+    /// Lists the files beside `path` in the background, each time one opens, so
+    /// that new and deleted files are noticed.
+    fn list_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if !self.files.iter().any(|p| p == path) {
+            self.files = vec![path.to_path_buf()];
+        }
+        let path = path.to_path_buf();
+        let task = cx.background_executor().spawn(async move { folder::siblings(&path) });
+        self.listing = Some(cx.spawn(async move |this, cx| {
+            let files = task.await;
+            this.update(cx, |player, cx| {
+                player.files = files;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Opens the next (`1`) or previous (`-1`) file in the folder.
+    pub(crate) fn step_file(&mut self, direction: isize, cx: &mut Context<Self>) {
+        let Some(source) = &self.source else { return };
+        if let Some(path) = folder::step(&self.files, source, direction) {
+            self.open(path, cx);
+        }
+    }
+
+    // ----- tracks -----------------------------------------------------------
+
+    /// There is a choice of sound, or there are subtitles.
+    pub(crate) fn has_tracks(&self) -> bool {
+        self.ready() && (self.snap.audio_tracks.len() > 1 || !self.snap.subtitle_tracks.is_empty())
+    }
+
+    pub(crate) fn set_audio_track(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.engine.send(Command::SetAudioTrack(index));
+        self.snap.audio_track = index;
+        cx.notify();
+    }
+
+    pub(crate) fn set_subtitle_track(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.engine.send(Command::SetSubtitleTrack(index));
+        self.snap.subtitle_track = index;
+        self.snap.subtitle = None;
+        cx.notify();
+    }
+
+    /// The next subtitles that can be shown, or none after the last.
+    pub(crate) fn step_subtitles(&mut self, cx: &mut Context<Self>) {
+        if !self.ready() {
+            return;
+        }
+        let tracks = &self.snap.subtitle_tracks;
+        let from = self.snap.subtitle_track.map_or(0, |at| at + 1);
+        let next = (from..tracks.len()).find(|&at| tracks[at].readable);
+        let said = match next {
+            Some(at) => format!("Subtitles  {}", tracks[at].name),
+            None if tracks.iter().any(|t| t.readable) => "Subtitles off".into(),
+            None => "No subtitles in this file".into(),
+        };
+        self.set_subtitle_track(next, cx);
+        self.show_osd(said, cx);
+    }
+
     pub(crate) fn prompt_open(&mut self, cx: &mut Context<Self>) {
+        self.prompt_for_file("Open", cx);
+    }
+
+    pub(crate) fn prompt_subtitles(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.prompt_for_file("Load subtitles", cx);
+    }
+
+    fn prompt_for_file(&mut self, prompt: &'static str, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await {
-                if let Some(path) = paths.into_iter().next() {
-                    this.update(cx, |player, cx| player.open(path, cx)).ok();
-                }
+                this.update(cx, |player, cx| player.open_all(&paths, cx)).ok();
             }
         })
         .detach();
@@ -457,6 +641,7 @@ impl Player {
             self.muted = false;
             self.engine.send(Command::SetMuted(false));
         }
+        self.sound_changed(cx);
         cx.notify();
     }
 
@@ -471,6 +656,7 @@ impl Player {
     pub(crate) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         self.muted = !self.muted;
         self.engine.send(Command::SetMuted(self.muted));
+        self.sound_changed(cx);
         self.reveal_chrome(cx);
         cx.notify();
     }
@@ -509,22 +695,22 @@ impl Player {
     pub(crate) fn toggle_settings(&mut self, page: Page, cx: &mut Context<Self>) {
         let open = self.settings_open;
         self.settings_open = self.settings.update(cx, |s, cx| s.toggle(page, open, cx));
-        self.speed_menu = false;
+        self.menu = None;
         self.info_open = false;
         cx.notify();
     }
 
     pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.info_open {
+        if !self.asks.is_empty() {
+            self.answer(Answer::Cancel, cx);
+        } else if self.info_open {
             self.info_open = false;
         } else if self.settings_open {
             self.settings_open = false;
-        } else if self.speed_menu {
-            self.speed_menu = false;
+        } else if self.menu.is_some() {
+            self.menu = None;
         } else if self.crop_edit.is_some() {
             self.cancel_crop(cx);
-        } else if self.trim_confirm.is_some() {
-            self.trim_confirm = None;
         } else if self.export.is_some() {
             self.cancel_export();
         } else if self.clip_row_shown() && !self.busy() {
@@ -536,239 +722,10 @@ impl Player {
         cx.notify();
     }
 
-    // ----- clips -----------------------------------------------------------
-
-    fn clip_available(&self) -> bool {
-        clip::SUPPORTED && self.ready() && self.snap.duration > 0.0 && self.source.is_some()
-    }
-
-    /// An export is running, about to run (awaiting confirmation) or finishing.
-    pub(crate) fn busy(&self) -> bool {
-        self.export.is_some() || self.replacing || self.trim_confirm.is_some()
-    }
-
-    /// The row shows while there are marks, and also to report on an export
-    /// (a trim reopens the file, which clears the marks).
-    pub(crate) fn clip_row_shown(&self) -> bool {
-        clip::SUPPORTED && (self.clip.is_some() || self.clip_note.is_some() || self.busy())
-    }
-
-    /// Shows the clip row (marking from the playhead to the end) or hides it.
-    pub(crate) fn toggle_clip(&mut self, cx: &mut Context<Self>) {
-        if self.busy() {
-            return;
-        }
-        if self.clip_row_shown() {
-            self.clip = None;
-        } else if self.clip_available() {
-            let duration = self.snap.duration;
-            let mut start = self.position().clamp(0.0, duration);
-            if duration - start < clip::MIN_LENGTH {
-                start = 0.0;
-            }
-            self.clip = Some(ClipRange { start, end: duration });
-        }
-        self.clip_note = None;
-        cx.notify();
-    }
-
-    pub(crate) fn mark(&mut self, end: bool, cx: &mut Context<Self>) {
-        if !self.clip_available() || self.busy() {
-            return;
-        }
-        let duration = self.snap.duration;
-        let at = self.position();
-        let mut range = self.clip.unwrap_or(ClipRange { start: 0.0, end: duration });
-        range.set(end, at, duration);
-        self.clip = Some(range);
-        self.clip_note = None;
-        // The clip row shows the new mark.
-        self.reveal_chrome(cx);
-        cx.notify();
-    }
-
-    /// The marks, when they make a clip that can be exported right now.
-    pub(crate) fn exportable(&self) -> Option<ClipRange> {
-        // Not while a crop is being drawn: apply or cancel it first.
-        self.clip.filter(|r| r.valid() && self.clip_available() && !self.busy() && self.crop_edit.is_none())
-    }
-
-    pub(crate) fn save_clip(&mut self, cx: &mut Context<Self>) {
-        let (Some(range), Some(source)) = (self.exportable(), self.source.clone()) else { return };
-        let has_video = self.snap.has_video;
-        // The clip is saved turned and cropped the way it is shown.
-        let rotation = self.rotation;
-        let crop = self.crop;
-        let mode = clip::Mode::Exact;
-        let suggested = clip::suggested_path(&source, has_video, mode);
-        let dir = suggested.parent().map(Path::to_path_buf).unwrap_or_default();
-        let name = suggested.file_name().map(|n| n.to_string_lossy().into_owned());
-        let answer = cx.prompt_for_new_path(&dir, name.as_deref());
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = answer.await else { return };
-            let dest = clip::with_clip_extension(path, &source, has_video, mode);
-            let request = clip::Request { source, dest, start: range.start, end: range.end, rotation, crop, mode };
-            this.update(cx, |player, cx| player.start_export(request, ExportKind::Save, cx)).ok();
-        })
-        .detach();
-    }
-
-    /// Asks before trimming, in a dialog (see `render_trim_confirm`).
-    pub(crate) fn trim_file(&mut self, cx: &mut Context<Self>) {
-        let (Some(range), Some(source)) = (self.exportable(), self.source.clone()) else { return };
-        let has_video = self.snap.has_video;
-        let mode = clip::Mode::Exact;
-        let target = clip::trimmed_path(&source, has_video, mode);
-        let file_name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = file_name(&source);
-        if target != source && target.exists() {
-            self.clip_note = Some(ClipNote::Failed(
-                format!("Trimming would save {}, which already exists. Use Save clip instead.", file_name(&target)).into(),
-            ));
-            cx.notify();
-            return;
-        }
-
-        let span = format!("{} to {}", self.exact(range.start), self.exact(range.end));
-        let turned = if has_video && self.rotation != 0 {
-            format!(" The picture is saved turned {}°, as shown.", self.rotation)
-        } else {
-            String::new()
-        };
-        let detail = if target == source {
-            format!("Only {span} is kept; the rest is removed from the file.{turned} This can't be undone.")
-        } else {
-            format!(
-                "Only {span} is kept, saved as {}, and {name} is deleted.{turned} This can't be undone.",
-                file_name(&target)
-            )
-        };
-        self.settings_open = false;
-        self.speed_menu = false;
-        self.trim_confirm = Some(TrimConfirm {
-            headline: format!("Trim {name}?").into(),
-            detail: detail.into(),
-            request: clip::Request {
-                source: source.clone(),
-                dest: clip::trim_scratch_path(&source, has_video, mode),
-                start: range.start,
-                end: range.end,
-                rotation: self.rotation,
-                crop: self.crop,
-                mode,
-            },
-            original: source,
-            target,
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn confirm_trim(&mut self, cx: &mut Context<Self>) {
-        if let Some(confirm) = self.trim_confirm.take() {
-            let kind = ExportKind::Trim { original: confirm.original, target: confirm.target };
-            self.start_export(confirm.request, kind, cx);
-        }
-    }
-
-    pub(crate) fn cancel_trim(&mut self, cx: &mut Context<Self>) {
-        if self.trim_confirm.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    fn start_export(&mut self, request: clip::Request, kind: ExportKind, cx: &mut Context<Self>) {
-        if self.busy() {
-            return;
-        }
-        self.clip_note = None;
-        let dest = request.dest.clone();
-        self.export = Some(Export { job: clip::start(request), kind, dest });
-        // The job runs on its own thread; check on it a few times a second.
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(80)).await;
-                if this.update(cx, |player, cx| player.poll_export(cx)).unwrap_or(true) {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.notify();
-    }
-
-    pub(crate) fn cancel_export(&mut self) {
-        if let Some(export) = &self.export {
-            export.job.cancel();
-        }
-    }
-
-    /// Returns true once the export has finished.
-    fn poll_export(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(outcome) = self.export.as_ref().map(|e| e.job.poll()) else { return true };
-        cx.notify();
-        let Some(outcome) = outcome else { return false };
-        let export = self.export.take().unwrap();
-        match outcome {
-            clip::Outcome::Done(_) => match export.kind {
-                ExportKind::Save => {
-                    self.clip_note = Some(ClipNote::Saved(export.dest));
-                    self.show_osd("Clip saved", cx);
-                }
-                ExportKind::Trim { original, target } => self.replace_with_trim(export.dest, original, target, cx),
-            },
-            clip::Outcome::Cancelled => self.show_osd("Cancelled", cx),
-            clip::Outcome::Failed(message) => self.clip_note = Some(ClipNote::Failed(message.into())),
-        }
-        true
-    }
-
-    /// Swaps the trimmed copy in for the original. The player has to let go of
-    /// the file first, which takes a moment, so the move is retried briefly.
-    fn replace_with_trim(&mut self, trimmed: PathBuf, original: PathBuf, target: PathBuf, cx: &mut Context<Self>) {
-        self.replacing = true;
-        self.engine.send(Command::Release);
-        cx.spawn(async move |this, cx| {
-            let mut result = Ok(());
-            for _ in 0..40 {
-                result = std::fs::rename(&trimmed, &target);
-                if result.is_ok() {
-                    break;
-                }
-                cx.background_executor().timer(Duration::from_millis(75)).await;
-            }
-            let result = result
-                .map_err(|err| {
-                    format!("Couldn't replace the original ({err}). The trimmed copy is at {}.", trimmed.display())
-                })
-                .and_then(|()| {
-                    if target != original {
-                        std::fs::remove_file(&original).map_err(|err| {
-                            format!("Saved the trimmed file, but couldn't delete the original ({err}).")
-                        })
-                    } else {
-                        Ok(())
-                    }
-                });
-            this.update(cx, |player, cx| {
-                player.replacing = false;
-                let reopen = if result.is_ok() || !original.exists() { target } else { original };
-                player.open(reopen, cx);
-                // The marks start fresh on the new file; the row stays up with the outcome.
-                player.clip_note = Some(match result {
-                    Ok(()) => ClipNote::Trimmed,
-                    Err(message) => ClipNote::Failed(message.into()),
-                });
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
     // ----- crop ------------------------------------------------------------
 
     pub(crate) fn crop_available(&self) -> bool {
-        crop::SUPPORTED && self.ready() && self.snap.has_video && self.snap.video_size.0 > 0
+        self.ready() && self.snap.has_video && self.snap.video_size.0 > 0
     }
 
     /// The whole picture as shown (turned, not cropped), in video pixels.
@@ -783,7 +740,7 @@ impl Player {
         if self.crop_edit.is_some() {
             return self.cancel_crop(cx);
         }
-        if !self.crop_available() || self.trim_confirm.is_some() {
+        if !self.crop_available() || !self.asks.is_empty() {
             return;
         }
         let bounds = self.shown_bounds();
@@ -792,7 +749,7 @@ impl Player {
         self.crop_drag = None;
         self.crop_hover = None;
         self.settings_open = false;
-        self.speed_menu = false;
+        self.menu = None;
         self.engine.send(Command::SetCrop(None));
         self.reveal_chrome(cx);
         cx.notify();
@@ -915,8 +872,6 @@ impl Player {
         self.engine.send(Command::Capture(reply));
         let shown = self.image.clone();
         let suggested = frame_path(&source, &self.exact(self.position()));
-        let dir = suggested.parent().map(Path::to_path_buf).unwrap_or_default();
-        let name = suggested.file_name().map(|n| n.to_string_lossy().into_owned());
 
         cx.spawn(async move |this, cx| {
             // Full size from the engine, or else the (smaller) frame on screen.
@@ -928,21 +883,40 @@ impl Player {
                     Some((size.width.0 as u32, size.height.0 as u32, bytes))
                 }),
             };
-            let Some((width, height, bgra)) = pixels else {
-                this.update(cx, |player, cx| player.show_osd("No frame to save yet", cx)).ok();
-                return;
-            };
-            let Ok(prompt) = this.update(cx, |_, cx| cx.prompt_for_new_path(&dir, name.as_deref())) else { return };
-            let Ok(Ok(Some(path))) = prompt.await else { return };
-            let path = with_png_extension(path);
-            let written = path.clone();
-            let result = cx.background_executor().spawn(async move { write_png(&written, width, height, bgra) }).await;
-            this.update(cx, |player, cx| match result {
-                Ok(()) => {
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    player.show_osd(format!("Saved {name}"), cx);
+            this.update(cx, |player, cx| match pixels {
+                Some((width, height, bgra)) => player.ask_frame_name(suggested, Picture { width, height, bgra }, cx),
+                None => player.show_error("No frame to save yet", cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ask_frame_name(&mut self, suggested: PathBuf, picture: Picture, cx: &mut Context<Self>) {
+        let dir = suggested.parent().map(Path::to_path_buf).unwrap_or_default();
+        let prompt = cx.prompt_for_new_path(&dir, Some(&name(&suggested)));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(given))) = prompt.await else { return };
+            let path = with_png_extension(given.clone());
+            this.update(cx, |player, cx| {
+                if path != given && path.exists() {
+                    // The dialog asked about the name it was given, not this one.
+                    return player.ask_overwrite(Unsaved::Frame { path, picture }, cx);
                 }
-                Err(message) => player.show_osd(message, cx),
+                player.write_frame(path, picture, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn write_frame(&mut self, path: PathBuf, picture: Picture, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let saved = name(&path);
+            let result = cx.background_executor().spawn(async move { picture.write_png(&path) }).await;
+            this.update(cx, |player, cx| match result {
+                Ok(()) => player.show_osd(format!("Saved {saved}"), cx),
+                Err(message) => player.show_error(message, cx),
             })
             .ok();
         })
@@ -952,11 +926,20 @@ impl Player {
     // ----- transient feedback ----------------------------------------------
 
     fn show_osd(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.show_osd_for(text, OSD_FOR, cx);
+    }
+
+    /// A message that something went wrong.
+    pub(crate) fn show_error(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.show_osd_for(text, OSD_ERROR_FOR, cx);
+    }
+
+    fn show_osd_for(&mut self, text: impl Into<SharedString>, time: Duration, cx: &mut Context<Self>) {
         self.osd = Some(text.into());
         self.osd_gen += 1;
         let generation = self.osd_gen;
         self.osd_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(1200)).await;
+            cx.background_executor().timer(time).await;
             this.update(cx, |player, cx| {
                 if player.osd_gen == generation {
                     player.osd = None;
@@ -995,9 +978,10 @@ impl Player {
             && self.playing()
             && (self.fullscreen || self.snap.has_video)
             && !self.info_open
-            && !self.speed_menu
+            && self.menu.is_none()
             && !self.settings_open
             && !self.busy()
+            && self.asks.is_empty()
             && self.crop_edit.is_none()
             && self.drag.is_none()
             && !self.pointer.is_some_and(|at| self.over_chrome(at))
@@ -1120,7 +1104,7 @@ impl Player {
                     range.end = at.max(range.start + clip::MIN_LENGTH).min(duration);
                     range.end
                 };
-                self.clip_note = None;
+                self.marks_changed(cx);
                 // Show the frame under the mark while it moves.
                 self.scrub = Some(to);
                 self.engine.send(Command::Seek { to, fast: true });

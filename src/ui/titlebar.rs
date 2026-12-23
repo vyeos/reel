@@ -6,7 +6,7 @@ use gpui::{prelude::*, *};
 use super::measure;
 use crate::family::kit::{self, ISLAND_GAP, TITLEBAR_H, icon_button, info_panel, menu_row, name_button, popover, tip};
 use crate::family::panel::{Page, update_button};
-use crate::keys::{OPEN_KEYS, SETTINGS_KEYS};
+use crate::keys::{OPEN_KEYS, Quit, SETTINGS_KEYS};
 use crate::player::Player;
 use crate::theme;
 use crate::times::format_time;
@@ -19,7 +19,10 @@ impl Player {
             .gap(px(6.))
             .children(update_button(&self.settings, cx))
             .child(kit::cluster().child(self.render_actions(cx)));
-        kit::titlebar(window, kit::cluster().child(self.render_name(cx)), actions, |window, _| window.remove_window())
+        kit::titlebar(window, kit::cluster().child(self.render_name(cx)), actions, |window, cx| {
+            // Not `remove_window`: a clip may still be being saved.
+            window.dispatch_action(Box::new(Quit), cx)
+        })
     }
 
     /// The title in full screen, over the picture. It comes and goes with the controls.

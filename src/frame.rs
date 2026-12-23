@@ -29,22 +29,43 @@ pub fn with_png_extension(path: PathBuf) -> PathBuf {
     }
 }
 
-/// Writes BGRA pixels (as the engine hands them out) to a PNG.
-pub fn write_png(path: &Path, width: u32, height: u32, mut pixels: Vec<u8>) -> Result<(), String> {
-    for px in pixels.chunks_exact_mut(4) {
-        px.swap(0, 2);
+/// A frame as the engine hands it out, waiting to be saved.
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+impl Picture {
+    /// Writes a PNG. A file already there is only replaced by a finished one.
+    pub fn write_png(self, path: &Path) -> Result<(), String> {
+        let mut pixels = self.bgra;
+        for px in pixels.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        let image =
+            image::RgbaImage::from_raw(self.width, self.height, pixels).ok_or("The frame couldn't be read.")?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let part = path.with_file_name(format!(".{name}.reel-part"));
+        let written = (|| {
+            image.save_with_format(&part, image::ImageFormat::Png).map_err(|err| err.to_string())?;
+            let file = std::fs::File::options().write(true).open(&part).map_err(|err| err.to_string())?;
+            file.sync_all().map_err(|err| err.to_string())?;
+            drop(file);
+            std::fs::rename(&part, path).map_err(|err| err.to_string())
+        })();
+        written.map_err(|err| {
+            let _ = std::fs::remove_file(&part);
+            format!("Couldn't save the frame ({err}).")
+        })
     }
-    let image = image::RgbaImage::from_raw(width, height, pixels).ok_or("The frame couldn't be read.")?;
-    image
-        .save_with_format(path, image::ImageFormat::Png)
-        .map_err(|err| format!("Couldn't save the frame ({err})."))
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{frame_path, with_png_extension, write_png};
+    use super::{Picture, frame_path, with_png_extension};
 
     #[test]
     fn frame_files() {
@@ -55,10 +76,14 @@ mod tests {
         assert_eq!(first, dir.join("holiday (frame 0-12-05).png"));
 
         // BGRA in, RGBA PNG out.
-        write_png(&first, 1, 1, vec![10, 20, 30, 255]).unwrap();
+        Picture { width: 1, height: 1, bgra: vec![10, 20, 30, 255] }.write_png(&first).unwrap();
         let back = image::open(&first).unwrap().to_rgba8();
         assert_eq!(back.get_pixel(0, 0).0, [30, 20, 10, 255]);
         assert_eq!(frame_path(&source, "0:12:05"), dir.join("holiday (frame 0-12-05 2).png"));
+        // A picture that can't be written leaves the file that was there.
+        assert!(Picture { width: 9, height: 9, bgra: vec![0; 4] }.write_png(&first).is_err());
+        assert_eq!(image::open(&first).unwrap().to_rgba8().get_pixel(0, 0).0, [30, 20, 10, 255]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "and no scratch file");
         std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(with_png_extension("a/b".into()), PathBuf::from("a/b.png"));
