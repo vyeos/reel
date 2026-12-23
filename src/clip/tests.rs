@@ -235,26 +235,7 @@ fn fast_clip_of_an_mp4() {
     let seen = system::decode(&dest);
     assert_eq!(numbers(&seen), (30..105).collect::<Vec<_>>());
     let beeps = beeps(&seen.sounds[0]);
-    let samples = seen.sounds[0].1.len();
-    let loud = |sound: &(u32, Vec<i16>)| -> Vec<(f64, u16)> {
-        sound.1.chunks(4800).enumerate().map(|(n, w)| (n as f64 / 10.0, w.iter().map(|s| s.unsigned_abs()).max().unwrap())).collect()
-    };
-    let bytes = std::fs::read(&dest).unwrap();
-    for (what, names) in [("as is", &[][..]), ("no edts", &[*b"edts"][..]), ("no roll", &[*b"sgpd", *b"sbgp"]), ("no both", &[*b"edts", *b"sgpd", *b"sbgp"])] {
-        let mut bytes = bytes.clone();
-        for name in names {
-            for at in 0..bytes.len() - 4 {
-                if bytes[at..at + 4] == *name {
-                    bytes[at..at + 4].copy_from_slice(b"free");
-                }
-            }
-        }
-        let seen = system::decode(&dir.write("variant.mp4", bytes));
-        println!("DIAG {what}: {:?} {:?}", self::beeps(&seen.sounds[0]), loud(&seen.sounds[0]));
-    }
-    let source = system::decode(&dir.0.join("source.mp4"));
-    println!("DIAG source: {:?} {:?}", self::beeps(&source.sounds[0]), loud(&source.sounds[0]));
-    assert!(beeps.len() == 3 && beeps[0] < 0.03 && (beeps[1] - 1.0).abs() < 0.03, "beeps at {beeps:?} in {samples} samples");
+    assert!(beeps.len() == 3 && beeps[0] < 0.03 && (beeps[1] - 1.0).abs() < 0.03, "beeps at {beeps:?}");
 }
 
 #[test]

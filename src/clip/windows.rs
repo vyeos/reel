@@ -180,8 +180,7 @@ unsafe fn transcode(
         // The first picture and all the sound; everything else is left out.
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
         let (mut video, mut sounds) = (None, Vec::new());
-        for index in 0.. {
-            let Ok(native) = reader.GetNativeMediaType(index, 0) else { break };
+        for (index, native) in media::order::streams_of(&reader, &request.source) {
             match native.GetMajorType()? {
                 major if major == MFMediaType_Video && video.is_none() => video = Some((index, native)),
                 major if major == MFMediaType_Audio => sounds.push((index, native)),
@@ -543,7 +542,10 @@ unsafe fn write_video(
 ) -> windows::core::Result<i64> {
     unsafe {
         let duration = sample.GetSampleDuration().ok().filter(|&d| d > 0).unwrap_or(frame_duration);
-        if time + duration <= start {
+        // Times drift by a few units over a file (an MKV counts frames of 33.3333 ms), and
+        // a sliver of a frame isn't one.
+        let sliver = duration / 8;
+        if time + duration <= start + sliver || time >= end - sliver {
             return Ok(0);
         }
         let from = time.max(start);
@@ -617,8 +619,7 @@ pub(super) fn decode(path: &Path) -> super::tests::Seen {
         // Without video processing, frames come the way they are stored.
         let mut seen = Seen { turn: info.of(Kind::Video).next().map_or(0, |t| t.turn), ..Seen::default() };
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)?;
-        for index in 0.. {
-            let Ok(native) = reader.GetNativeMediaType(index, 0) else { break };
+        for (index, native) in media::order::streams_of(&reader, path) {
             let major = native.GetMajorType()?;
             if major != MFMediaType_Video && major != MFMediaType_Audio {
                 continue;
@@ -665,15 +666,14 @@ pub(super) fn decode(path: &Path) -> super::tests::Seen {
                         seen.pictures.push(Picture { time: time as f64 / HNS, width: w, height: h, luma: plane(0, h), cb, cr });
                     } else {
                         let out = &mut seen.sounds.last_mut().unwrap().1;
-                        // Sound that says it starts later is preceded by silence.
-                        let at = (time as f64 / HNS * 48_000.0).round() as usize;
-                        if at.abs_diff(out.len()) > 2 {
-                            println!("DIAG at {} said {at}, {} long", out.len(), data.len() / block);
-                        }
+                        // Sound that says it starts later is preceded by silence, and what
+                        // is due before the start isn't played.
+                        let at = (time as f64 / HNS * 48_000.0).round() as i64;
                         if out.is_empty() {
-                            out.resize(at, 0);
+                            out.resize(at.max(0) as usize, 0);
                         }
-                        out.extend(data.chunks_exact(block).map(|s| i16::from_le_bytes([s[0], s[1]])));
+                        let early = if out.is_empty() { at.min(0).unsigned_abs() as usize } else { 0 };
+                        out.extend(data.chunks_exact(block).skip(early).map(|s| i16::from_le_bytes([s[0], s[1]])));
                     }
                     buffer.Unlock()?;
                 }

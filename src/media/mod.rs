@@ -12,6 +12,8 @@
 mod bytes;
 pub mod mkv;
 pub mod mp4;
+#[cfg(any(windows, test))]
+pub mod order;
 #[cfg(test)]
 pub mod sample;
 pub mod text;

@@ -69,6 +69,8 @@ pub(crate) struct Backend {
     frame_time: f64,
     /// Paused, and the output still owes the frame on screen, since then.
     owed_since: Option<Instant>,
+    /// The output hasn't given a frame yet.
+    untried: bool,
     /// How often it was reminded.
     reminders: u32,
     /// The player was told to step, and its frame isn't here yet.
@@ -116,6 +118,7 @@ impl Backend {
             crop: None,
             frame_time: 0.0,
             owed_since: None,
+            untried: false,
             reminders: 0,
             stepping: false,
             subtitles: Subtitles::new(move || {
@@ -239,12 +242,6 @@ impl Backend {
     /// Shows the frame on screen another way.
     fn show_again(&mut self) {
         self.redraw = true;
-        // Paused with no buffer kept (it was let go while playing): re-seek in place
-        // for one, as `ensure_output` does.
-        if self.loaded && !self.playing() && self.last_buffer.is_none() && self.pending_seek.is_none() {
-            self.pending_seek = Some((self.target(), false));
-            self.owed_since = Some(Instant::now());
-        }
     }
 
     /// Pauses and goes a frame on (1) or back (-1).
@@ -315,12 +312,16 @@ impl Backend {
     /// Reads the frame on screen from the file again, at its own size: what is on
     /// screen was made smaller. Off this thread, since it takes a moment.
     fn capture(&self, reply: flume::Sender<Frame>) {
+        self.read_shown(move |frame| drop(reply.send(frame)));
+    }
+
+    fn read_shown(&self, use_it: impl FnOnce(Frame) + Send + 'static) {
         let (path, at) = (self.path.clone(), self.target());
         let (crop, turn) = (self.stored_crop(), (self.rotation + self.own_turn) % 360);
         let _ = std::thread::Builder::new().name("capture".into()).spawn(move || {
             let frame = objc2::rc::autoreleasepool(|_| unsafe { frame_at(&path, at, crop, turn) });
             if let Some(frame) = frame {
-                let _ = reply.send(frame);
+                use_it(frame);
             }
         });
     }
@@ -393,6 +394,7 @@ impl Backend {
                         self.stepping = false;
                         self.owed_since = None;
                         self.reminders = 0;
+                        self.untried = false;
                         self.redraw = true;
                     }
                 }
@@ -403,8 +405,26 @@ impl Backend {
                 // Nor does it always get one from a seek to where the player is already:
                 // so go a hair further, which is the same frame.
                 self.reminders += 1;
-                self.owed_since = Some(Instant::now()).filter(|_| self.reminders < 10);
-                self.pending_seek = Some((self.target() + 0.0005, false));
+                if self.reminders < 3 {
+                    self.owed_since = Some(Instant::now());
+                    self.pending_seek = Some((self.target() + 0.0005, false));
+                } else {
+                    // Then it is read from the file.
+                    (self.owed_since, self.reminders) = (None, 0);
+                    (self.untried, self.redraw) = (false, false);
+                    let (shared, wake) = (self.shared.clone(), self.wake.clone());
+                    self.read_shown(move |frame| {
+                        shared.put_frame(frame);
+                        let _ = wake.try_send(());
+                    });
+                }
+            }
+            // Paused with nothing to show: the buffer was let go while playing, or the
+            // pause came before the first frame. Re-seek in place for one.
+            let missing = self.last_buffer.is_none() && (self.redraw || self.untried);
+            if missing && self.snapshot.has_video && !self.playing() && self.owed_since.is_none() && !seeking {
+                self.owed_since = Some(Instant::now());
+                self.pending_seek = Some((self.target(), false));
             }
             if self.redraw {
                 self.redraw = false;
@@ -533,6 +553,7 @@ impl Backend {
             item.addOutput(&output);
             self.output = Some(output);
             self.output_dims = dims;
+            self.untried = true;
 
             // A new output only sees frames decoded after it was added. While
             // paused nothing new is decoded, so re-seek in place to get one.

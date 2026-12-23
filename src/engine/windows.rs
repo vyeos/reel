@@ -23,6 +23,7 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIOutput};
+use windows::Win32::Media::Audio::waveOutGetNumDevs;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Variant::{VT_CLSID, VT_UI8};
@@ -34,9 +35,14 @@ use super::{
     publish_error,
 };
 use crate::crop::Region;
+use crate::media::order::{self, Listed};
+use crate::media::{self, Kind};
 
+const NO_SOUND_DEVICE: &str = "This computer has nothing to play sound on. Connect speakers or headphones and open the file again.";
 /// How long after a command or a seek its picture is looked for at every vblank.
 const SETTLE: Duration = Duration::from_millis(600);
+/// How long the seek to where a file starts may take before it is asked for again.
+const LATE_START: Duration = Duration::from_secs(2);
 /// Exact seeks that take longer than this show the keyframe before first.
 const SLOW_SEEK: Duration = Duration::from_millis(150);
 
@@ -180,7 +186,8 @@ struct Backend {
     /// Where to start once the file is understood.
     start_at: Option<f64>,
     /// Frames are not to be shown yet: the file is still going to where it starts.
-    held: bool,
+    held: Option<f64>,
+    held_since: Instant,
     /// When the frame on screen is due, in seconds.
     frame_time: Option<f64>,
     /// Where the last step back went, while nothing has moved since.
@@ -242,7 +249,8 @@ impl Backend {
                 exact_since: None,
                 exact_took: Duration::ZERO,
                 start_at: None,
-                held: false,
+                held: None,
+                held_since: Instant::now(),
                 frame_time: None,
                 stepped_to: None,
                 busy_until: Instant::now(),
@@ -393,14 +401,7 @@ impl Backend {
                         let _ = reply.send(frame);
                     }
                 }
-                Command::SetAudioTrack(track) if self.loaded && track < self.sounds.len() => {
-                    for (n, &stream) in self.sounds.iter().enumerate() {
-                        let _ = self.engine.SetStreamSelection(stream, n == track);
-                    }
-                    if self.engine.ApplyStreamSelections().is_ok() {
-                        self.snapshot.audio_track = track;
-                    }
-                }
+                Command::SetAudioTrack(track) if self.loaded && track < self.sounds.len() => self.play_sound(track),
                 Command::SetSubtitleTrack(track) => self.subtitles.select(track, self.target()),
                 Command::AddSubtitles(file) => self.subtitles.add(file, self.target()),
                 _ => {}
@@ -417,7 +418,7 @@ impl Backend {
         self.exact_since = None;
         self.exact_took = Duration::ZERO;
         self.start_at = None;
-        self.held = false;
+        self.held = None;
         self.frame_time = None;
         self.stepped_to = None;
         self.sounds.clear();
@@ -483,9 +484,16 @@ impl Backend {
                     self.sounds = self.sound_streams();
                     let selected = |&s: &u32| self.engine.GetStreamSelection(s).is_ok_and(|on| on.as_bool());
                     self.snapshot.audio_track = self.sounds.iter().position(selected).unwrap_or(0);
+                    // Of an MP4, Media Foundation picks the last sound track (it lists them
+                    // last one first). Other players start with the first.
+                    let extension = self.subtitles.video().extension().unwrap_or_default().to_ascii_lowercase();
+                    if self.snapshot.audio_track > 0 && ["mp4", "m4v", "m4a", "mov"].iter().any(|e| extension == *e) {
+                        self.play_sound(0);
+                    }
                     if let Some(at) = self.start_at.take() {
                         let _ = self.engine.SetCurrentTimeEx(at, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL);
-                        self.held = true;
+                        self.held = Some(at);
+                        self.held_since = Instant::now();
                     }
                     let _ = self.engine.Play();
                     self.redraw = true;
@@ -496,7 +504,7 @@ impl Backend {
                     self.redraw = true;
                 }
                 MF_MEDIA_ENGINE_EVENT_SEEKED => {
-                    self.held = false;
+                    self.held = None;
                     self.redraw = true;
                     if let Some(since) = self.exact_since.take() {
                         self.exact_took = since.elapsed();
@@ -518,6 +526,10 @@ impl Backend {
     fn describe_error(&self) -> String {
         let code = unsafe { self.engine.GetError().map(|e| e.GetErrorCode()).unwrap_or(0) };
         match MF_MEDIA_ENGINE_ERR(code as i32) {
+            // What the engine says about sound alone when there is nothing to play it on.
+            MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED if unsafe { waveOutGetNumDevs() } == 0 && !self.pictured() => {
+                NO_SOUND_DEVICE.into()
+            }
             MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED => {
                 "This format or codec isn't supported. HEVC, AV1 and VP9 need the matching video extension from the Microsoft Store.".into()
             }
@@ -526,6 +538,12 @@ impl Backend {
             MF_MEDIA_ENGINE_ERR_ENCRYPTED => "This file is DRM protected.".into(),
             _ => "Playback failed for an unknown reason.".into(),
         }
+    }
+
+    /// Whether the file has a picture, as far as can be told without playing it.
+    fn pictured(&self) -> bool {
+        let info = media::open(self.subtitles.video());
+        !info.is_ok_and(|movie| movie.is_some_and(|movie| movie.info().count(Kind::Video) == 0))
     }
 
     fn display_size(&self) -> Option<(u32, u32)> {
@@ -545,7 +563,18 @@ impl Backend {
         Some((w, h))
     }
 
-    /// The streams that are sound tracks.
+    unsafe fn play_sound(&mut self, track: usize) {
+        unsafe {
+            for (n, &stream) in self.sounds.iter().enumerate() {
+                let _ = self.engine.SetStreamSelection(stream, n == track);
+            }
+            if self.engine.ApplyStreamSelections().is_ok() {
+                self.snapshot.audio_track = track;
+            }
+        }
+    }
+
+    /// The streams that are sound tracks, in the order of the file.
     fn sound_streams(&self) -> Vec<u32> {
         unsafe {
             let is_sound = |&stream: &u32| {
@@ -554,7 +583,20 @@ impl Backend {
                     inner.vt == VT_CLSID && inner.Anonymous.puuid.as_ref().is_some_and(|id| *id == MFMediaType_Audio)
                 })
             };
-            (0..self.engine.GetNumberOfStreams().unwrap_or(0)).filter(is_sound).collect()
+            let mut sounds: Vec<u32> = (0..self.engine.GetNumberOfStreams().unwrap_or(0)).filter(is_sound).collect();
+            if sounds.len() > 1
+                && let Ok(Some(movie)) = media::open(self.subtitles.video())
+            {
+                let describe = |stream| Listed {
+                    video: false,
+                    language: self.engine.GetStreamAttribute(stream, &MF_SD_LANGUAGE).ok().map(|l| l.to_string()),
+                };
+                let listed: Vec<_> = sounds.iter().copied().map(describe).collect();
+                if order::is_reversed(&listed, movie.info(), false) {
+                    sounds.reverse();
+                }
+            }
+            sounds
         }
     }
 
@@ -605,7 +647,11 @@ impl Backend {
             let mut new_frame = false;
             // A hidden window gets a frame now and then, to find out that it is back.
             let hidden = self.playing() && !self.redraw && self.shared.unseen();
-            if self.snapshot.has_video && !self.held && !(hidden && self.last_look.elapsed() < UNSEEN_INTERVAL) {
+            if self.held.is_some() && self.held_since.elapsed() > LATE_START {
+                // Lost, it seems: once more, now that the file is under way.
+                self.pending_seek = self.pending_seek.or(self.held.take().map(|at| (at, false)));
+            }
+            if self.snapshot.has_video && !(hidden && self.last_look.elapsed() < UNSEEN_INTERVAL) {
                 self.last_look = Instant::now();
                 let mut pts = 0i64;
                 let hr = (Interface::vtable(&self.engine).base__.OnVideoStreamTick)(Interface::as_raw(&self.engine), &mut pts);
@@ -613,8 +659,11 @@ impl Backend {
                 if hr.0 == 0 {
                     self.has_frame = true;
                     self.frame_time = Some(pts as f64 / 1e7);
+                    // Frames from before the start are asked for all the same: the seek
+                    // doesn't get done while the first one is waiting.
+                    self.held = self.held.filter(|at| pts as f64 / 1e7 < at - 0.5);
                 }
-                if hr.0 == 0 || (self.redraw && self.has_frame) {
+                if self.held.is_none() && (hr.0 == 0 || (self.redraw && self.has_frame)) {
                     self.redraw = false;
                     if let Some(frame) = self.read_frame() {
                         self.shared.put_frame(frame);
