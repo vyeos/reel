@@ -957,12 +957,10 @@ fn cut_track<'a>(trak: &'a Trak, samples: &[Sample], start: f64, end: f64) -> Op
         // Frames after the keyframe but shown before it lean on ones that are left out.
         samples[first..=last].iter().filter(|s| s.shown() >= key).copied().collect()
     } else {
-        let mut first = samples.iter().position(shows)?;
+        // Not the packet before as well, for a sound decoder to warm up on: the edit list
+        // would hide it, but Windows plays what is hidden, and the sound would be late.
+        let first = samples.iter().position(shows)?;
         let last = samples.iter().rposition(shows)?;
-        // A sound decoder needs a packet to warm up on; the edit list hides it.
-        if first > 0 && trak.kind() == Kind::Audio && samples[first].count == 1 {
-            first -= 1;
-        }
         samples[first..=last].to_vec()
     };
     // Raw sound is cut inside its first and last run.

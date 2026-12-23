@@ -38,6 +38,9 @@ fn main() {
         ("plays sound alone, at the speed picked before", plays_sound_alone),
         ("says why a file can't be played", explains_failures),
     ];
+    if cfg!(windows) {
+        trace();
+    }
     let mut failed = 0;
     for (name, check) in checks {
         let began = Instant::now();
@@ -48,6 +51,42 @@ fn main() {
     }
     // The rest is still worth knowing when one fails.
     assert!(failed == 0, "{failed} of {} checks failed", checks.len());
+}
+
+/// TRACE: temporary.
+fn trace() {
+    let dir = Dir::new("engine-trace");
+    let film = dir.mp4("film.mp4", &sample::full());
+    for variant in ["none", "metadata", "loadeddata", "canplay", "playing"] {
+        unsafe { std::env::set_var("REEL_TRACE", variant) };
+        println!("TRACE ===== {variant}");
+        let player = Player::new();
+        let step = |command: Command, seconds: f64| {
+            println!("TRACE ----- {command:?}");
+            player.engine.send(command);
+            let end = Instant::now() + Duration::from_secs_f64(seconds);
+            while Instant::now() < end {
+                player.turn();
+                if let Some(frame) = player.engine.take_frame() {
+                    player.engine.painted();
+                    println!("TRACE        shown {}", number(&frame));
+                }
+            }
+            let state = player.state();
+            println!("TRACE        position {:.3} paused {} sound {}", state.position, state.paused, state.audio_track);
+        };
+        step(Command::OpenAt(film.clone(), 3.0), 3.5);
+        step(Command::Pause, 0.5);
+        step(Command::Seek { to: 75.5 / 30.0, fast: false }, 1.0);
+        step(Command::SetAudioTrack(usize::from(variant != "none")), 0.0);
+        step(Command::Seek { to: 40.5 / 30.0, fast: false }, 3.0);
+        step(Command::Seek { to: 20.5 / 30.0, fast: false }, 1.0);
+        step(Command::SetAudioTrack(usize::from(variant == "none")), 3.0);
+        step(Command::FrameStep, 1.0);
+        step(Command::Play, 0.4);
+        step(Command::SetAudioTrack(usize::from(variant != "none")), 3.0);
+    }
+    unsafe { std::env::remove_var("REEL_TRACE") };
 }
 
 struct Player {
