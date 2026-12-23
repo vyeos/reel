@@ -39,6 +39,18 @@ use crate::media::order::{self, Listed};
 use crate::media::{self, Kind};
 
 const NO_SOUND_DEVICE: &str = "This computer has nothing to play sound on. Connect speakers or headphones and open the file again.";
+// TRACE: temporary, to see on the build machines what Media Foundation does.
+fn trace(text: std::fmt::Arguments) {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    if std::env::var_os("REEL_TRACE").is_some() {
+        println!("TRACE {:6} {text}", START.get_or_init(Instant::now).elapsed().as_millis());
+    }
+}
+
+fn variant(name: &str) -> bool {
+    std::env::var("REEL_TRACE").is_ok_and(|v| v == name)
+}
+
 /// How long after a command or a seek its picture is looked for at every vblank.
 const SETTLE: Duration = Duration::from_millis(600);
 /// How long the seek to where a file starts may take before it is asked for again.
@@ -472,7 +484,30 @@ impl Backend {
             _ => Instant::now() + SETTLE,
         };
         let event = MF_MEDIA_ENGINE_EVENT(event as i32);
+        if event != MF_MEDIA_ENGINE_EVENT_TIMEUPDATE {
+            unsafe {
+                let on: Vec<_> = self.sounds.iter().map(|&s| self.engine.GetStreamSelection(s).map(|b| b.as_bool()).ok()).collect();
+                trace(format_args!(
+                    "event {} at {:.3} seeking {} paused {} ready {} network {} sounds {on:?}",
+                    event.0,
+                    self.engine.GetCurrentTime(),
+                    self.engine.IsSeeking().as_bool(),
+                    self.engine.IsPaused().as_bool(),
+                    self.engine.GetReadyState(),
+                    self.engine.GetNetworkState(),
+                ));
+            }
+        }
         unsafe {
+            let late = match event {
+                MF_MEDIA_ENGINE_EVENT_LOADEDDATA => variant("loadeddata"),
+                MF_MEDIA_ENGINE_EVENT_CANPLAY => variant("canplay"),
+                MF_MEDIA_ENGINE_EVENT_PLAYING => variant("playing"),
+                _ => false,
+            };
+            if late && self.snapshot.audio_track > 0 {
+                self.play_sound(0);
+            }
             match event {
                 MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA => {
                     self.loaded = true;
@@ -487,7 +522,8 @@ impl Backend {
                     // Of an MP4, Media Foundation picks the last sound track (it lists them
                     // last one first). Other players start with the first.
                     let extension = self.subtitles.video().extension().unwrap_or_default().to_ascii_lowercase();
-                    if self.snapshot.audio_track > 0 && ["mp4", "m4v", "m4a", "mov"].iter().any(|e| extension == *e) {
+                    if self.snapshot.audio_track > 0 && ["mp4", "m4v", "m4a", "mov"].iter().any(|e| extension == *e)
+                        && (std::env::var_os("REEL_TRACE").is_none() || variant("metadata")) {
                         self.play_sound(0);
                     }
                     if let Some(at) = self.start_at.take() {
@@ -566,9 +602,12 @@ impl Backend {
     unsafe fn play_sound(&mut self, track: usize) {
         unsafe {
             for (n, &stream) in self.sounds.iter().enumerate() {
-                let _ = self.engine.SetStreamSelection(stream, n == track);
+                let done = self.engine.SetStreamSelection(stream, n == track);
+                trace(format_args!("select stream {stream} {}: {done:?}", n == track));
             }
-            if self.engine.ApplyStreamSelections().is_ok() {
+            let done = self.engine.ApplyStreamSelections();
+            trace(format_args!("apply: {done:?}, seeking {}", self.engine.IsSeeking().as_bool()));
+            if done.is_ok() {
                 self.snapshot.audio_track = track;
             }
         }
@@ -638,7 +677,8 @@ impl Backend {
                         None if fast => (to, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE),
                         None => (to, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL),
                     };
-                    let _ = self.engine.SetCurrentTimeEx(to, mode);
+                    let done = self.engine.SetCurrentTimeEx(to, mode);
+                    trace(format_args!("seek to {to:.3}: {done:?}, seeking {}", self.engine.IsSeeking().as_bool()));
                     self.exact_since = (!fast).then(Instant::now);
                     self.snapshot.ended = false;
                 }
@@ -656,6 +696,9 @@ impl Backend {
                 let mut pts = 0i64;
                 let hr = (Interface::vtable(&self.engine).base__.OnVideoStreamTick)(Interface::as_raw(&self.engine), &mut pts);
                 // S_OK means a new frame is ready; S_FALSE means nothing new.
+                if hr.0 != 1 {
+                    trace(format_args!("frame {:.3} ({:x}) at {:.3} held {:?}", pts as f64 / 1e7, hr.0, self.engine.GetCurrentTime(), self.held));
+                }
                 if hr.0 == 0 {
                     self.has_frame = true;
                     self.frame_time = Some(pts as f64 / 1e7);
