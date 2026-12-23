@@ -38,9 +38,6 @@ fn main() {
         ("plays sound alone, at the speed picked before", plays_sound_alone),
         ("says why a file can't be played", explains_failures),
     ];
-    if cfg!(windows) {
-        trace();
-    }
     let mut failed = 0;
     for (name, check) in checks {
         let began = Instant::now();
@@ -51,21 +48,6 @@ fn main() {
     }
     // The rest is still worth knowing when one fails.
     assert!(failed == 0, "{failed} of {} checks failed", checks.len());
-}
-
-/// TRACE: temporary.
-fn trace() {
-    let dir = Dir::new("engine-trace");
-    let full = sample::full();
-    unsafe { std::env::set_var("REEL_TRACE", "1") };
-    for sounds in 0..3 {
-        println!("TRACE ===== {sounds} sound tracks");
-        let film = dir.mp4("film.mp4", &Spec { sounds: full.sounds[..sounds].to_vec(), ..sample::full() });
-        let player = Player::new();
-        player.engine.send(Command::Open(film));
-        player.watch(5.0);
-    }
-    unsafe { std::env::remove_var("REEL_TRACE") };
 }
 
 struct Player {
@@ -139,6 +121,13 @@ impl Player {
     /// Waits for the whole test picture with a number.
     fn shows(&self, wanted: usize) -> Frame {
         self.frame(&format!("frame {wanted}"), |f| f.width as usize == WIDTH && number(f) == wanted)
+    }
+
+    /// Opens a file and waits until it really plays. On a machine without sound output
+    /// Windows takes two seconds to find that out, for each file with sound.
+    fn play(&self, path: &Path) {
+        self.open(path);
+        self.until("under way", |s| s.position > 0.1);
     }
 
     fn open(&self, path: &Path) -> Snapshot {
@@ -393,8 +382,7 @@ fn releases_the_file() {
 fn rests_while_paused() {
     let dir = Dir::new("engine-rest");
     let player = Player::new();
-    player.open(&dir.mp4("film.mp4", &sample::full()));
-    player.until("under way", |s| s.position > 0.1);
+    player.play(&dir.mp4("film.mp4", &sample::full()));
     player.engine.send(Command::Pause);
     player.until("paused", |s| s.paused);
     player.watch(1.5);
@@ -405,8 +393,7 @@ fn rests_while_paused() {
 fn stops_for_a_hidden_window() {
     let dir = Dir::new("engine-hidden");
     let player = Player::new();
-    player.open(&dir.mp4("film.mp4", &sample::full()));
-    player.until("under way", |s| s.position > 0.1);
+    player.play(&dir.mp4("film.mp4", &sample::full()));
     let end = Instant::now() + Duration::from_millis(1200);
     let mut seen = 0;
     while Instant::now() < end {
