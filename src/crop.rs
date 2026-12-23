@@ -8,9 +8,8 @@
 /// Smallest crop side, in video pixels.
 const MIN_SIDE: f32 = 1.0;
 
-/// Whether this build can crop: the engine crops each frame on the GPU, and
-/// only the Windows engine does so for now.
-pub const SUPPORTED: bool = cfg!(windows);
+/// Every system can crop. Kept until the UI stops asking.
+pub const SUPPORTED: bool = true;
 
 /// An applied crop: the part of the picture kept, as fractions (0 to 1) of the
 /// picture as the engine decodes it, before Reel's own rotation. Kept that way,
