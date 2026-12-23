@@ -183,6 +183,8 @@ struct Backend {
     held: bool,
     /// When the frame on screen is due, in seconds.
     frame_time: Option<f64>,
+    /// Where the last step back went, while nothing has moved since.
+    stepped_to: Option<f64>,
     busy_until: Instant,
     last_look: Instant,
     /// The sound tracks, by the engine's stream numbers.
@@ -242,6 +244,7 @@ impl Backend {
                 start_at: None,
                 held: false,
                 frame_time: None,
+                stepped_to: None,
                 busy_until: Instant::now(),
                 last_look: Instant::now(),
                 sounds: Vec::new(),
@@ -314,6 +317,8 @@ impl Backend {
 
     fn handle_command(&mut self, cmd: Command) {
         self.busy_until = Instant::now() + SETTLE;
+        let moves = matches!(cmd, Command::Play | Command::Seek { .. } | Command::SeekBy(_) | Command::FrameStep | Command::FrameBack);
+        let stepped_to = if moves { self.stepped_to.take() } else { None };
         unsafe {
             match cmd {
                 Command::Open(path) => self.open(path, None),
@@ -335,11 +340,16 @@ impl Backend {
                     }
                     let frame = 1.0 / if self.snapshot.frame_rate > 0.0 { self.snapshot.frame_rate } else { 30.0 };
                     let still = self.pending_seek.is_none() && self.refine.is_none() && !self.engine.IsSeeking().as_bool();
-                    let to = match self.frame_time.filter(|_| still) {
-                        // The middle of the frame before the one on screen.
-                        Some(time) => time - frame / 2.0,
-                        None => self.target() - frame,
+                    // A frame earlier than the frame on screen starts, and a hair: times in
+                    // the file are rounded. After a seek the engine gives where that went
+                    // for the start of the frame, which is at most a frame late; steps
+                    // that follow go by the last one, so hairs don't add up.
+                    let to = match (stepped_to, self.frame_time) {
+                        (Some(last), _) => last - frame,
+                        (None, Some(time)) if still => time - frame + 0.001,
+                        _ => self.target() - frame,
                     };
+                    self.stepped_to = Some(to);
                     // Straight there: a keyframe from seconds ago in between would flicker.
                     self.refine = None;
                     self.pending_seek = Some((to, false));
@@ -409,6 +419,7 @@ impl Backend {
         self.start_at = None;
         self.held = false;
         self.frame_time = None;
+        self.stepped_to = None;
         self.sounds.clear();
         self.fix_alpha.set(None);
         let opened = self.snapshot.opened;

@@ -231,7 +231,8 @@ fn fast_clip_of_an_mp4() {
     let seen = system::decode(&dest);
     assert_eq!(numbers(&seen), (30..105).collect::<Vec<_>>());
     let beeps = beeps(&seen.sounds[0]);
-    assert!(beeps.len() == 3 && beeps[0] < 0.03 && (beeps[1] - 1.0).abs() < 0.03, "beeps at {beeps:?}");
+    let samples = seen.sounds[0].1.len();
+    assert!(beeps.len() == 3 && beeps[0] < 0.03 && (beeps[1] - 1.0).abs() < 0.03, "beeps at {beeps:?} in {samples} samples");
 }
 
 #[test]
