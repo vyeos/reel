@@ -33,6 +33,11 @@ fn main() {
         ("saves frames at full size", captures_at_full_size),
         ("lists and switches tracks, shows subtitles", switches_tracks),
         ("goes where it is told while the sound changes", seeks_while_switching),
+        ("lists and switches tracks 2", switches_tracks),
+        ("goes where 2", seeks_while_switching),
+        ("opens 2", seeks_to_the_frame),
+        ("lists and switches tracks 3", switches_tracks),
+        ("goes where 3", seeks_while_switching),
         ("lets go of the file", releases_the_file),
         ("rests while paused", rests_while_paused),
         ("makes no frames for a hidden window", stops_for_a_hidden_window),
@@ -107,6 +112,9 @@ impl Player {
         loop {
             self.turn();
             if let Some(frame) = self.engine.take_frame() {
+                if frame.width as usize == WIDTH {
+                    println!("TRACE        saw {} for {what}", number(&frame));
+                }
                 if wanted(&frame) {
                     return frame;
                 }
