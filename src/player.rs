@@ -111,7 +111,8 @@ pub struct Player {
     /// Whether a render has drawn `image` since it came in.
     pub(crate) image_painted: bool,
     /// Frames replaced since the last render that were on screen; removed from
-    /// the GPU atlas on the next render. At most one (see [`Player::let_go`]).
+    /// the GPU atlas soon after the next render. At most one (see
+    /// [`Player::let_go`]).
     pub(crate) retired: Vec<Arc<RenderImage>>,
 
     pub(crate) rate: f64,
@@ -351,7 +352,7 @@ impl Player {
     }
 
     /// Lets go of the frame on screen. One a render drew is freed from the
-    /// GPU atlas on the next render, once it is out of the scene. One no
+    /// GPU atlas after the next render, once it is out of the scene. One no
     /// render drew (frames arriving faster than renders, or while the window
     /// is minimized and doesn't render) was never uploaded: it is freed at
     /// once, so frames can't pile up waiting for a render.
