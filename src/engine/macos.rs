@@ -449,7 +449,7 @@ impl Backend {
             let size = item.presentationSize();
             let (w, h) = (size.width.round().max(0.0) as u32, size.height.round().max(0.0) as u32);
             self.snapshot.status = Status::Ready;
-            self.snapshot.has_video = w > 0 && h > 0;
+            self.snapshot.has_video = w > 0 && h > 0 && picture_track(&item.asset()).is_some();
             self.snapshot.video_size = (w, h);
             let duration = item.duration().seconds();
             self.snapshot.duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };

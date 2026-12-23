@@ -588,7 +588,14 @@ impl Backend {
                 let next = self.pending_seek.take().or_else(|| self.refine.take().map(|to| (to, false)));
                 if let Some((to, fast)) = next {
                     let to = to.clamp(0.0, self.snapshot.duration.max(0.0));
-                    let mode = if fast { MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE } else { MF_MEDIA_ENGINE_SEEK_MODE_NORMAL };
+                    // The approximate mode is only a wish, and one that Media Foundation
+                    // may ignore: it then decodes all the way from the keyframe. So go to
+                    // the keyframe itself (and a hair, for rounding) where it is known.
+                    let (to, mode) = match self.subtitles.keyframe_near(to).filter(|_| fast) {
+                        Some(keyframe) => (keyframe + 0.001, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL),
+                        None if fast => (to, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE),
+                        None => (to, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL),
+                    };
                     let _ = self.engine.SetCurrentTimeEx(to, mode);
                     self.exact_since = (!fast).then(Instant::now);
                     self.snapshot.ended = false;

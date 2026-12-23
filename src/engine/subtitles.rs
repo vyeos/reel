@@ -26,6 +26,9 @@ struct Found {
     cues: Vec<Cue>,
     /// The track that is shown couldn't be read.
     failed: Option<String>,
+    /// When the picture's keyframes are shown, for an engine that can't find them.
+    #[cfg(windows)]
+    keyframes: Vec<f64>,
 }
 
 pub(super) struct Subtitles {
@@ -95,7 +98,11 @@ impl Subtitles {
                 (1..).zip(movie.info().of(kind)).map(|(n, t)| describe(t, n, kind == Kind::Audio)).collect()
             };
             let (audio, inside) = (list(Kind::Audio), list(Kind::Subtitle));
+            #[cfg(windows)]
+            let keyframes = movie.keyframes();
             let mut found = found.lock().unwrap();
+            #[cfg(windows)]
+            found.keyframes.extend(keyframes);
             (found.audio, found.inside) = (audio, inside);
             drop(found);
             nudge();
@@ -169,6 +176,15 @@ impl Subtitles {
         });
         let inside = self.found.lock().unwrap().inside.len();
         self.select(Some(inside + index), position);
+    }
+
+    /// The keyframe nearest to a moment, if they are known.
+    #[cfg(windows)]
+    pub(super) fn keyframe_near(&self, at: f64) -> Option<f64> {
+        let found = self.found.lock().unwrap();
+        let next = found.keyframes.partition_point(|&k| k < at);
+        let near = found.keyframes[next.saturating_sub(1)..].iter().take(2);
+        near.copied().min_by(|a, b| (a - at).abs().total_cmp(&(b - at).abs()))
     }
 
     /// Brings the parts of the snapshot that are kept here up to date. `sounds` is

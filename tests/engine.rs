@@ -382,7 +382,7 @@ fn plays_sound_alone() {
     player.engine.send(Command::SetRate(2.0));
     let song = dir.mp4("song.m4a", &Spec { sound_only: true, ..sample::full() });
     let state = player.open(&song);
-    assert!(!state.has_video && state.has_audio);
+    assert!(!state.has_video && state.has_audio, "{state:?}");
     let from = player.until("under way", |s| s.position > 0.2).position;
     let began = Instant::now();
     player.watch(1.2);

@@ -147,6 +147,16 @@ impl Movie {
 }
 
 impl Movie {
+    /// When the picture's keyframes are shown, in seconds and in order. Empty for an
+    /// MKV, where finding them all means reading the whole file.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn keyframes(&self) -> Vec<f64> {
+        match self {
+            Movie::Mp4(movie) => movie.keyframes(),
+            Movie::Mkv(_) => Vec::new(),
+        }
+    }
+
     /// Bits per second the picture has between two moments.
     pub fn video_rate(&self, start: f64, end: f64) -> Option<f64> {
         match self {
