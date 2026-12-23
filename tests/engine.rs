@@ -85,7 +85,10 @@ impl Player {
             if ready(&state) {
                 return state;
             }
-            if let Status::Error(message) = &state.status {
+            // While waiting for a file to load, an error is the last file's.
+            if let Status::Error(message) = &state.status
+                && what != "loading"
+            {
                 panic!("{what}: {message}");
             }
             assert!(Instant::now() < deadline, "never got to: {what}. {state:?}");

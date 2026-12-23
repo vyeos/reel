@@ -27,7 +27,16 @@ jobs:
           sudo apt-get remove -y libunwind-14-dev || true
           sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
+
+      # Windows Server comes without Media Foundation, which every other edition has.
+      - name: Install Media Foundation
+        if: runner.os == 'Windows'
+        run: |
+          if ((Get-WindowsFeature Server-Media-Foundation).InstallState -ne 'Installed') {
+            Install-WindowsFeature Server-Media-Foundation
+          }
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -37,3 +46,8 @@ jobs:
 
       - name: Test
         run: cargo test --locked --bins
+
+      # Plays files with the system's own engine.
+      - name: Test the engine
+        if: success() || failure()
+        run: cargo test --locked --test engine
