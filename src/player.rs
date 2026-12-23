@@ -175,6 +175,8 @@ pub struct Player {
     flash_task: Option<Task<()>>,
 
     pub(crate) fullscreen: bool,
+    /// The window is too narrow for every button and the volume's number too.
+    pub(crate) narrow: bool,
     /// The controls that float over the picture are shown (and in full screen
     /// the title with them).
     pub(crate) chrome_visible: bool,
@@ -296,6 +298,7 @@ impl Player {
             flash_gen: 0,
             flash_task: None,
             fullscreen: false,
+            narrow: false,
             chrome_visible: true,
             chrome_gen: 0,
             could_hide: false,
@@ -428,7 +431,7 @@ impl Player {
         self.crop_drag = None;
         self.resuming = None;
         self.resumed = None;
-        self.list_folder(&path, cx);
+        self.list_folder(cx);
         cx.notify();
         if self.swapping.as_ref() == Some(&path) {
             // Its trimmed copy is moving in: that opens once it is there (see `trim_ended`).
@@ -509,13 +512,13 @@ impl Player {
 
     // ----- the folder ------------------------------------------------------
 
-    /// Lists the files beside `path` in the background, each time one opens, so
-    /// that new and deleted files are noticed.
-    fn list_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if !self.files.iter().any(|p| p == path) {
-            self.files = vec![path.to_path_buf()];
+    /// Lists the files beside the open one in the background, each time one
+    /// opens or a clip is saved, so that new and deleted files are noticed.
+    fn list_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.source.clone() else { return };
+        if !self.files.contains(&path) {
+            self.files = vec![path.clone()];
         }
-        let path = path.to_path_buf();
         let task = cx.background_executor().spawn(async move { folder::siblings(&path) });
         self.listing = Some(cx.spawn(async move |this, cx| {
             let files = task.await;

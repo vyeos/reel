@@ -175,7 +175,8 @@ the edges in a narrower window) or one bar, with two rows:
 | Buttons | at the left mute, volume and its number, speed, tracks; in the middle previous file, back, play, forward, next file; at the right clip, rotate, crop, save frame, full screen |
 
 - Play stands in the middle of the window, wider than the others and filled at
-  rest. In a narrow window the volume slider gives way first.
+  rest. In a narrow window the volume slider gives way first, then its
+  number.
 - Times are `m:ss` (`h:mm:ss` in a file over an hour) while a video plays,
   which is what people read them for. They go to the frame, `m:ss:ff`
   (hundredths when the frame rate isn't known), while a frame is being looked

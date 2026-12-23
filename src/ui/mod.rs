@@ -173,6 +173,7 @@ impl Player {
         self.engine.painted();
 
         self.keep_chrome(window, cx);
+        self.narrow = window.viewport_size().width < theme::fs(660.);
 
         let title = if self.title.is_empty() { SharedString::from("Reel") } else { self.title.clone() };
         if title != self.window_title {

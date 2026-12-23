@@ -145,6 +145,12 @@ impl Player {
         } else {
             "volume"
         };
+        let level = mono(11.5)
+            .flex_none()
+            .w(mono_width(4, 11.5))
+            .mx(px(8.))
+            .text_color(if self.muted { theme::text_faint() } else { theme::text_muted() })
+            .child(format!("{}%", (self.volume * 100.0).round()));
         div()
             .flex_1()
             .max_w(px(180.))
@@ -157,14 +163,7 @@ impl Player {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
             )
             .child(self.render_volume_slider(cx))
-            .child(
-                mono(11.5)
-                    .flex_none()
-                    .w(mono_width(4, 11.5))
-                    .mx(px(8.))
-                    .text_color(if self.muted { theme::text_faint() } else { theme::text_muted() })
-                    .child(format!("{}%", (self.volume * 100.0).round())),
-            )
+            .when(!self.narrow, |d| d.child(level))
     }
 
     fn render_volume_slider(&self, cx: &mut Context<Self>) -> impl IntoElement {

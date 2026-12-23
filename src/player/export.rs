@@ -507,6 +507,7 @@ eprintln!("reel: {} can't go to the {BIN}: {why}", swap.original.display());
     /// An export is over: closes if that is what was waited for, or was still
     /// being asked about. Not if it failed, which would go unseen.
     fn work_done(&mut self, good: bool, cx: &mut Context<Self>) {
+        self.list_folder(cx);
         self.asks.retain(|a| !matches!(a.question, Question::Leave));
         if let Some(then) = self.leaving.take().filter(|_| good) {
             self.leave_then(cx, then);
