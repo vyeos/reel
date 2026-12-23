@@ -35,7 +35,8 @@ use super::{
     publish_error,
 };
 use crate::crop::Region;
-use crate::media::{self, Kind, order};
+use crate::media::order::{self, Listed};
+use crate::media::{self, Kind};
 
 const NO_SOUND_DEVICE: &str = "This computer has nothing to play sound on. Connect speakers or headphones and open the file again.";
 /// How long after a command or a seek its picture is looked for at every vblank.
@@ -400,14 +401,7 @@ impl Backend {
                         let _ = reply.send(frame);
                     }
                 }
-                Command::SetAudioTrack(track) if self.loaded && track < self.sounds.len() => {
-                    for (n, &stream) in self.sounds.iter().enumerate() {
-                        let _ = self.engine.SetStreamSelection(stream, n == track);
-                    }
-                    if self.engine.ApplyStreamSelections().is_ok() {
-                        self.snapshot.audio_track = track;
-                    }
-                }
+                Command::SetAudioTrack(track) if self.loaded && track < self.sounds.len() => self.play_sound(track),
                 Command::SetSubtitleTrack(track) => self.subtitles.select(track, self.target()),
                 Command::AddSubtitles(file) => self.subtitles.add(file, self.target()),
                 _ => {}
@@ -490,6 +484,12 @@ impl Backend {
                     self.sounds = self.sound_streams();
                     let selected = |&s: &u32| self.engine.GetStreamSelection(s).is_ok_and(|on| on.as_bool());
                     self.snapshot.audio_track = self.sounds.iter().position(selected).unwrap_or(0);
+                    // Of an MP4, Media Foundation picks the last sound track (it lists them
+                    // last one first). Other players start with the first.
+                    let extension = self.subtitles.video().extension().unwrap_or_default().to_ascii_lowercase();
+                    if self.snapshot.audio_track > 0 && ["mp4", "m4v", "m4a", "mov"].iter().any(|e| extension == *e) {
+                        self.play_sound(0);
+                    }
                     if let Some(at) = self.start_at.take() {
                         let _ = self.engine.SetCurrentTimeEx(at, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL);
                         self.held = Some(at);
@@ -563,7 +563,18 @@ impl Backend {
         Some((w, h))
     }
 
-    /// The streams that are sound tracks.
+    unsafe fn play_sound(&mut self, track: usize) {
+        unsafe {
+            for (n, &stream) in self.sounds.iter().enumerate() {
+                let _ = self.engine.SetStreamSelection(stream, n == track);
+            }
+            if self.engine.ApplyStreamSelections().is_ok() {
+                self.snapshot.audio_track = track;
+            }
+        }
+    }
+
+    /// The streams that are sound tracks, in the order of the file.
     fn sound_streams(&self) -> Vec<u32> {
         unsafe {
             let is_sound = |&stream: &u32| {
@@ -573,8 +584,17 @@ impl Backend {
                 })
             };
             let mut sounds: Vec<u32> = (0..self.engine.GetNumberOfStreams().unwrap_or(0)).filter(is_sound).collect();
-            if sounds.len() > 1 {
-                order::sort_streams(&mut sounds, &order::track_ids_of(self.subtitles.video()), |&s| s);
+            if sounds.len() > 1
+                && let Ok(Some(movie)) = media::open(self.subtitles.video())
+            {
+                let describe = |stream| Listed {
+                    video: false,
+                    language: self.engine.GetStreamAttribute(stream, &MF_SD_LANGUAGE).ok().map(|l| l.to_string()),
+                };
+                let listed: Vec<_> = sounds.iter().copied().map(describe).collect();
+                if order::is_reversed(&listed, movie.info(), false) {
+                    sounds.reverse();
+                }
             }
             sounds
         }

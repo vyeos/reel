@@ -180,15 +180,13 @@ unsafe fn transcode(
         // The first picture and all the sound; everything else is left out.
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
         let (mut video, mut sounds) = (None, Vec::new());
-        for index in 0.. {
-            let Ok(native) = reader.GetNativeMediaType(index, 0) else { break };
+        for (index, native) in media::order::streams_of(&reader, &request.source) {
             match native.GetMajorType()? {
                 major if major == MFMediaType_Video && video.is_none() => video = Some((index, native)),
                 major if major == MFMediaType_Audio => sounds.push((index, native)),
                 _ => {}
             }
         }
-        media::order::sort_streams(&mut sounds, &media::order::track_ids(&reader), |s| s.0);
         if video.is_none() && sounds.is_empty() {
             return Err(Error::Failed("This file has no picture or sound to save.".into()));
         }
@@ -621,15 +619,7 @@ pub(super) fn decode(path: &Path) -> super::tests::Seen {
         // Without video processing, frames come the way they are stored.
         let mut seen = Seen { turn: info.of(Kind::Video).next().map_or(0, |t| t.turn), ..Seen::default() };
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)?;
-        let ids = media::order::track_ids(&reader);
-        println!("DIAG ids {ids:?}");
-        let mut streams = Vec::new();
-        for index in 0.. {
-            let Ok(native) = reader.GetNativeMediaType(index, 0) else { break };
-            streams.push((index, native));
-        }
-        media::order::sort_streams(&mut streams, &ids, |s| s.0);
-        for (index, native) in streams {
+        for (index, native) in media::order::streams_of(&reader, path) {
             let major = native.GetMajorType()?;
             if major != MFMediaType_Video && major != MFMediaType_Audio {
                 continue;
@@ -680,7 +670,6 @@ pub(super) fn decode(path: &Path) -> super::tests::Seen {
                         // is due before the start isn't played.
                         let at = (time as f64 / HNS * 48_000.0).round() as i64;
                         if out.is_empty() {
-                            println!("DIAG first at {at}, {} long", data.len() / block);
                             out.resize(at.max(0) as usize, 0);
                         }
                         let early = if out.is_empty() { at.min(0).unsigned_abs() as usize } else { 0 };
@@ -705,39 +694,4 @@ unsafe fn info_size(format: &IMFMediaType) -> Option<(u32, u32)> {
     let bytes = unsafe { std::slice::from_raw_parts_mut((&raw mut area).cast::<u8>(), size_of::<MFVideoArea>()) };
     unsafe { format.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, bytes, None).ok()? };
     Some((area.Area.cx as u32, area.Area.cy as u32))
-}
-
-#[cfg(test)]
-pub(super) fn diag(path: &Path) {
-    let done = with_media_foundation(|| unsafe {
-        for alone in [true, false] {
-            for index in 0..5 {
-                let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)?;
-                let Ok(native) = reader.GetNativeMediaType(index, 0) else { break };
-                let selected = reader.GetStreamSelection(index).map(|b| b.as_bool());
-                let language = reader.GetPresentationAttribute(index, &MF_SD_LANGUAGE).map(|v| v.to_string());
-                if alone {
-                    reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
-                } else {
-                    reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, true)?;
-                }
-                reader.SetStreamSelection(index, true)?;
-                let mut sizes = Vec::new();
-                for _ in 0..12 {
-                    let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
-                    reader.ReadSample(index, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))?;
-                    sizes.push((time / 10_000, sample.and_then(|s: IMFSample| s.GetTotalLength().ok())));
-                }
-                println!(
-                    "DIAG {:?} alone {alone} stream {index} {selected:?} {language:?} video {} {sizes:?}",
-                    path.file_name(),
-                    native.GetMajorType()? == MFMediaType_Video
-                );
-            }
-        }
-        Ok(())
-    });
-    if let Err(err) = done {
-        println!("DIAG failed {err:?}");
-    }
 }
