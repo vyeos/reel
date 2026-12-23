@@ -45,13 +45,16 @@ impl Render for Player {
         let this = cx.entity().downgrade();
 
         let searching = self.settings_open && self.settings.read(cx).typing();
-        kit::window_root("player", window)
-            // Letters typed into the search in Settings aren't shortcuts.
-            .key_context(match (self.asks.is_empty(), searching) {
-                // Only the answers have keys.
-                (false, _) => "Dialog",
-                (true, true) => "Searching",
-                (true, false) => "Player",
+        kit::window_root("player", &self.focus_handle, window)
+            // Under a question or Settings the player's keys are off, but for a few.
+            .key_context(if !self.asks.is_empty() {
+                "Dialog"
+            } else if searching {
+                "Searching"
+            } else if self.settings_open {
+                "Settings"
+            } else {
+                "Player"
             })
             .when(hide_cursor, |d| d.cursor(CursorStyle::None))
             .on_action(cx.listener(|this, _: &Open, _, cx| this.prompt_open(cx)))
@@ -94,8 +97,14 @@ impl Render for Player {
                 }
             }))
             .on_action(cx.listener(|this, _: &Restart, _, cx| this.restart(cx)))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                if this.should_close(window, cx) {
+                    window.remove_window();
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step_file(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousFile, _, cx| this.step_file(-1, cx)))
+            .on_action(cx.listener(|this, _: &LoadSubtitles, _, cx| this.prompt_subtitles(cx)))
             .on_action(cx.listener(|this, _: &NextSubtitles, _, cx| this.step_subtitles(cx)))
             .on_action(cx.listener(|this, _: &ToggleHelp, _, cx| this.toggle_settings(Page::Shortcuts, cx)))
             .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| this.toggle_settings(Page::Look, cx)))

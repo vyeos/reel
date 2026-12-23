@@ -19,6 +19,8 @@ struct Look {
     fg: Rgba,
     accent: Rgba,
     on_accent: Rgba,
+    /// How far [`text_faint`] goes toward the background.
+    faint: f32,
     corners: Corners,
     bars: Bars,
     text_scale: f32,
@@ -58,12 +60,21 @@ impl Look {
             }
         }
         let on_accent = if luminance(accent) > 0.5 { rgb(0x09090b) } else { rgb(0xffffff) };
+        // Nearly half way, but never so far that it is hard to read on
+        // anything it is drawn on.
+        let elevated = elevated_on(bg, fg, light);
+        let grounds = [stage_on(bg, light), mix(bg, fg, HOVER), mix(elevated, fg, HOVER)];
+        let mut faint = 0.48;
+        while faint > 0. && grounds.iter().any(|&g| contrast(mix(fg, bg, faint), g) < 4.5) {
+            faint -= 0.02;
+        }
         Look {
             light,
             bg,
             fg,
             accent,
             on_accent,
+            faint: faint.max(0.),
             corners: theme.corners,
             bars: theme.bars,
             text_scale: theme.text_size as f32 / 100.,
@@ -146,20 +157,29 @@ pub fn window() -> Hsla {
 /// Behind the content (a picture, pages, a video): a step darker.
 pub fn stage() -> Hsla {
     let l = look();
-    mix(l.bg, rgb(0), if l.light { 0.07 } else { 0.4 }).into()
+    stage_on(l.bg, l.light).into()
 }
 /// Islands, menus, dialogs, tooltips: a step above the window. Solid, because
 /// nothing inside a window can be blurred, and page text would show through.
 pub fn elevated() -> Hsla {
     let l = look();
-    mix(l.bg, if l.light { rgb(0xffffff) } else { l.fg }, if l.light { 0.8 } else { 0.045 }).into()
+    elevated_on(l.bg, l.fg, l.light).into()
 }
 /// Over the window behind a dialog.
 pub fn scrim() -> Hsla {
     hsla(0., 0., 0., if look().light { 0.28 } else { 0.5 })
 }
 
+fn stage_on(bg: Rgba, light: bool) -> Rgba {
+    mix(bg, rgb(0), if light { 0.07 } else { 0.4 })
+}
+fn elevated_on(bg: Rgba, fg: Rgba, light: bool) -> Rgba {
+    if light { mix(bg, rgb(0xffffff), 0.8) } else { mix(bg, fg, 0.045) }
+}
+
 // Lines and fills
+
+const HOVER: f32 = 0.09;
 
 pub fn border() -> Hsla {
     veil(if look().light { 0.12 } else { 0.08 })
@@ -173,7 +193,7 @@ pub fn fill() -> Hsla {
     veil(0.06)
 }
 pub fn hover() -> Hsla {
-    veil(0.09)
+    veil(HOVER)
 }
 /// Selected, pressed or open.
 pub fn active() -> Hsla {
@@ -194,9 +214,9 @@ pub fn text() -> Hsla {
 pub fn text_muted() -> Hsla {
     toward(0.3)
 }
-/// Details and hints.
+/// Details and hints: quiet, but at least 4.5 to 1 on everything they are on.
 pub fn text_faint() -> Hsla {
-    toward(0.48)
+    toward(look().faint)
 }
 
 // The accent: what is on, selected, or the one thing to do
@@ -351,6 +371,20 @@ mod tests {
                 assert!(contrast(look.accent, look.bg) >= 4.0, "{accent:06x} on {background:06x}");
                 assert!(contrast(look.accent, look.on_accent) >= 4.0, "text on {accent:06x}, {background:06x}");
             }
+        }
+    }
+
+    #[test]
+    fn hints_can_be_read_on_both_backdrops() {
+        for (background, foreground) in [DARK, LIGHT] {
+            let l = Look::new(&Theme { background, foreground, ..Theme::default() }, 0x7c8cff);
+            let hint = mix(l.fg, l.bg, l.faint);
+            let menu = mix(elevated_on(l.bg, l.fg, l.light), l.fg, HOVER);
+            for ground in [l.bg, stage_on(l.bg, l.light), menu] {
+                assert!(contrast(hint, ground) >= 4.5, "{background:06x}: {}", contrast(hint, ground));
+            }
+            // Still quieter than a label.
+            assert!(l.faint > 0.3, "{background:06x}: {}", l.faint);
         }
     }
 

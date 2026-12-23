@@ -18,7 +18,8 @@ Reel's own.
    under what floats. No gradients, glows or tracked capitals. The app icon is
    the one thing with depth.
 4. **Everything has a key.** Every action has a shortcut, tooltips name it,
-   and `?` lists them all.
+   and `?` lists them all. Tab goes through the controls, Enter or Space
+   presses the one with the ring, and Esc goes back to the content.
 5. **Few settings.** Settings offers what most people would look for; the
    theme file has the rest.
 
@@ -58,8 +59,8 @@ bars = "bar"
 ```
 
 Settings > Look changes the same file, for all apps or only this one: the
-fonts too, from what is installed. Other colors and the text size are for the
-file. Everything drawn has to
+fonts too, from what is installed, and the text size. Any other color is for
+the file. Everything drawn has to
 work in all of it: light and dark, each kind of corners, 80 to 130% text,
 islands and one bar, and a change between them while the app runs.
 
@@ -77,7 +78,7 @@ accent. Drawing code calls `theme::*` and never names a color itself.
 | `border`, `border_strong` | foreground at 8%, 14% | dividers and controls; things that float |
 | `fill`, `hover`, `active` | foreground at 6%, 9%, 14% | at rest; under the pointer; selected, open or pressed |
 | `track` | foreground at 18% | the seek bar, the volume, progress |
-| `text`, `text_muted`, `text_faint` | foreground, 30% and 48% toward the background | main text; labels and idle icons; details and hints |
+| `text`, `text_muted`, `text_faint` | foreground, 30% and up to 48% toward the background, `text_faint` never below 4.5 to 1 | main text; labels and idle icons; details and hints |
 | `accent`, `accent_hover` | Reel's is `#e8853d`, a warm orange | what is on, the primary button, what has played |
 | `accent_subtle` | accent at 16% | behind something that is on |
 | `on_accent` | near-black or white, whichever reads | text on the accent |
@@ -141,6 +142,19 @@ behind it and plain text.
 - Ease-out, 180 ms for what appears, 160 ms for a switch. What a key opens
   many times a day (Settings, dialogs) doesn't animate, and hover is instant.
 - With Windows' animation effects off, nothing moves (`theme::still()`).
+
+## Keys and focus
+
+- What is open over the content has the keys: a menu, a dialog or Settings.
+  Behind Settings only its own keys, `?` and `Esc` still work; behind a dialog
+  or a menu nothing does. A picture never turns because someone typed in Settings.
+- A dialog takes the keys as it opens, Tab stays inside it, and what had them
+  gets them back.
+- The ring is 2 px of the accent (of the text on an accent button), inside the
+  control, so nothing moves. It shows only after Tab: a click presses a button
+  but leaves the keys with the content.
+- A right click opens a menu of what can be done there, the shortcut beside
+  each row. What can't be done now is dimmed, not left out.
 
 The widgets that follow all this are in `src/family/kit.rs`. Use them before
 drawing something new, and change them in every app or in none.

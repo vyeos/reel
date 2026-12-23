@@ -16,7 +16,6 @@ const BRAND: &[(&str, &[u8])] = &[(LOGO, include_bytes!(concat!(env!("OUT_DIR"),
 const OWN_ICONS: &[(&str, &[u8])] = &[
     ("icons/file-next.svg", include_bytes!("../assets/icons/file-next.svg")),
     ("icons/file-prev.svg", include_bytes!("../assets/icons/file-prev.svg")),
-    ("icons/subtitles.svg", include_bytes!("../assets/icons/subtitles.svg")),
 ];
 
 pub struct Assets;

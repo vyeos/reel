@@ -60,6 +60,9 @@ impl Choice for Bars {
         &[(Self::Islands, "islands", "Islands"), (Self::Bar, "bar", "One bar")];
 }
 
+/// Percent, for `text_size`.
+pub const TEXT_SIZES: std::ops::RangeInclusive<u32> = 80..=130;
+
 /// The two backdrops Settings offers; the file takes any two colors.
 pub const DARK: (u32, u32) = (0x141417, 0xfafafa);
 pub const LIGHT: (u32, u32) = (0xf4f4f5, 0x18181b);
@@ -121,7 +124,7 @@ impl Theme {
             "accent" => self.accent = parse_hex(value).or(self.accent),
             "font" => self.font = value.to_string(),
             "mono_font" => self.mono_font = value.to_string(),
-            "text_size" => self.text_size = value.parse().map_or(self.text_size, |v: u32| v.clamp(80, 130)),
+            "text_size" => self.text_size = value.parse().map_or(self.text_size, |v: u32| v.clamp(*TEXT_SIZES.start(), *TEXT_SIZES.end())),
             "corners" => self.corners = Choice::parse(value).unwrap_or(self.corners),
             "bars" => self.bars = Choice::parse(value).unwrap_or(self.bars),
             _ => {}
