@@ -55,10 +55,12 @@ fn mark(frame: &Frame) -> String {
 const SETTLE: Duration = Duration::from_millis(600);
 /// How long the seek to where a file starts may take before it is asked for again.
 const LATE_START: Duration = Duration::from_secs(5);
-/// How long after a seek its picture may take, while the sound is being changed.
+/// How long a set-up that has just ended is left alone, so that it can show its frame.
+const BREATHER: Duration = Duration::from_millis(50);
+/// How long after a seek its picture may take.
 const LATE_PICTURE: Duration = Duration::from_millis(120);
 /// How often a seek that comes to nothing is made again.
-const ENOUGH: u32 = 8;
+const ENOUGH: u32 = 6;
 /// Exact seeks that take longer than this show the keyframe before first.
 const SLOW_SEEK: Duration = Duration::from_millis(150);
 
@@ -214,6 +216,10 @@ struct Backend {
     /// the engine says it went there.
     pictured: bool,
     seeked_at: Instant,
+    /// On the way to this place by way of another one, which isn't shown: once a picture
+    /// was missed, asking for the same frame again does nothing.
+    detour: Option<f64>,
+    hide: bool,
     /// How often a lost seek was made again.
     repeats: u32,
     /// No seek has got anywhere since then, and until one has, steps do nothing.
@@ -295,6 +301,8 @@ impl Backend {
                 switched: None,
                 pictured: false,
                 seeked_at: Instant::now(),
+                detour: None,
+                hide: false,
                 repeats: 0,
                 unsteady: false,
                 under_way: None,
@@ -382,24 +390,34 @@ impl Backend {
         if unsafe { self.engine.IsPaused().as_bool() } { off.abs() > 0.001 } else { !(-0.1..0.5).contains(&off) }
     }
 
-    /// Whether the picture of the last seek may still have to be asked for again.
+    /// Whether the picture of the last seek may still have to be asked for again. When a
+    /// seek gets done very quickly, Media Foundation can miss handing it over.
     fn unseen(&self) -> bool {
-        let waits = self.snapshot.has_video && self.sought.is_some() && !self.pictured;
-        waits && self.settling() && self.repeats < ENOUGH && unsafe { self.engine.IsPaused().as_bool() }
+        let last = self.sought.is_some_and(|to| to > self.snapshot.duration - 0.1);
+        let waits = self.snapshot.has_video && self.sought.is_some() && !self.pictured && !last;
+        waits && self.repeats < ENOUGH && unsafe { self.engine.IsPaused().as_bool() }
     }
 
     /// Makes the last seek again, unless there is a newer one.
     fn seek_again(&mut self) {
-        if self.pending_seek.is_none() && self.repeats < ENOUGH {
-            self.repeats += 1;
-            // A hair further, or the engine might find that it is there already.
-            self.pending_seek = self.refine.take().or(self.sought.map(|to| to + 0.0005)).map(|to| (to, false));
+        let Some(to) = self.refine.or(self.detour).or(self.sought) else { return };
+        if self.pending_seek.is_some() || self.repeats >= ENOUGH {
+            return;
         }
+        self.refine = None;
+        self.repeats += 1;
+        self.pending_seek = if self.repeats == 1 && self.lost() || !unsafe { self.engine.IsPaused().as_bool() } {
+            Some((to, false))
+        } else {
+            self.detour = Some(to);
+            self.hide = true;
+            Some((if to > 0.5 { to - 0.3 } else { to + 0.3 }, false))
+        };
     }
 
     /// Where playback is going, or is.
     fn target(&self) -> f64 {
-        let going = self.pending_seek.map(|(to, _)| to).or(self.refine);
+        let going = self.detour.or(self.pending_seek.map(|(to, _)| to)).or(self.refine);
         going.unwrap_or_else(|| unsafe { self.engine.GetCurrentTime() })
     }
 
@@ -408,7 +426,14 @@ impl Backend {
     fn seek(&mut self, to: f64, fast: bool) {
         let hurry = !fast && self.snapshot.has_video && self.exact_took > SLOW_SEEK;
         self.refine = hurry.then_some(to);
-        self.pending_seek = Some((to, fast || hurry));
+        self.go(to, fast || hurry);
+    }
+
+    /// Asks for a seek, in place of any other.
+    fn go(&mut self, to: f64, fast: bool) {
+        self.pending_seek = Some((to, fast));
+        self.detour = None;
+        self.hide = false;
     }
 
     fn handle_command(&mut self, cmd: Command) {
@@ -418,6 +443,9 @@ impl Backend {
         if moves && !matches!(cmd, Command::FrameStep) {
             self.pending_steps = 0;
         }
+        if moves {
+            self.repeats = 0;
+        }
         unsafe {
             match cmd {
                 Command::Open(path) => self.open(path, None),
@@ -426,7 +454,7 @@ impl Backend {
                     if self.snapshot.ended {
                         let _ = self.engine.SetCurrentTime(0.0);
                     }
-                    if !self.moving() {
+                    if !self.moving() && !self.lost() && !self.unseen() {
                         self.sought = None;
                     }
                     let _ = self.engine.Play();
@@ -441,7 +469,7 @@ impl Backend {
                         let _ = self.engine.Pause();
                     }
                     let frame = 1.0 / if self.snapshot.frame_rate > 0.0 { self.snapshot.frame_rate } else { 30.0 };
-                    let still = self.pending_seek.is_none() && self.refine.is_none() && !self.engine.IsSeeking().as_bool();
+                    let still = self.pending_seek.is_none() && self.refine.is_none() && self.detour.is_none() && !self.engine.IsSeeking().as_bool();
                     // A frame earlier than the frame on screen starts, and a hair: times in
                     // the file are rounded. After a seek the engine gives where that went
                     // for the start of the frame, which is at most a frame late; steps
@@ -454,7 +482,7 @@ impl Backend {
                     self.stepped_to = Some(to);
                     // Straight there: a keyframe from seconds ago in between would flicker.
                     self.refine = None;
-                    self.pending_seek = Some((to, false));
+                    self.go(to, false);
                 }
                 Command::FrameStep if self.loaded => {
                     if !self.snapshot.paused {
@@ -510,6 +538,8 @@ impl Backend {
         self.start_at = None;
         self.held = None;
         self.sought = None;
+        self.detour = None;
+        self.hide = false;
         self.switched = None;
         self.unsteady = false;
         self.under_way = None;
@@ -606,16 +636,23 @@ impl Backend {
                     self.snapshot.frame_rate = self.frame_rate().unwrap_or(self.snapshot.frame_rate);
                     self.redraw = true;
                 }
+                MF_MEDIA_ENGINE_EVENT_SEEKED if self.detour.is_some() => {
+                    self.under_way = None;
+                    let to = self.detour.take().map(|to| (to, false));
+                    self.pending_seek = self.pending_seek.or(to);
+                }
                 MF_MEDIA_ENGINE_EVENT_SEEKED if self.lost() => {
                     self.under_way = None;
                     self.exact_since = None;
-                    self.seek_again();
+                    self.seeked_at = Instant::now();
                 }
                 MF_MEDIA_ENGINE_EVENT_SEEKED => {
                     self.held = None;
                     self.under_way = None;
-                    self.unsteady = false;
                     self.seeked_at = Instant::now();
+                    if !self.snapshot.has_video {
+                        (self.switched, self.unsteady) = (None, false);
+                    }
                     if !self.engine.IsPaused().as_bool() {
                         self.sought = None;
                     }
@@ -745,10 +782,8 @@ impl Backend {
             // While a seek is in flight, keep only the newest target: scrubbing never
             // builds up a backlog of seeks.
             if !self.moving() {
-                // Also without having said anything: a set-up that ends goes back to
-                // where it began.
-                let late = self.unseen() && self.seeked_at.elapsed() > LATE_PICTURE;
-                if self.engine.IsPaused().as_bool() && (self.lost() || late) {
+                let since = self.seeked_at.elapsed();
+                if since > BREATHER && self.lost() || since > LATE_PICTURE && self.unseen() {
                     self.seek_again();
                 }
                 if let Some(track) = self.pending_audio.take() {
@@ -779,7 +814,7 @@ impl Backend {
                     self.snapshot.ended = false;
                 } else if self.pending_steps > 0 && self.refine.is_none() && !self.unseen() {
                     self.pending_steps -= 1;
-                    match self.frame_time.filter(|_| self.unsteady || self.settling()) {
+                    match self.frame_time.filter(|_| self.unsteady) {
                         Some(time) => {
                             let frame = 1.0 / if self.snapshot.frame_rate > 0.0 { self.snapshot.frame_rate } else { 30.0 };
                             self.pending_seek = Some((time + frame + 0.001, false));
@@ -790,6 +825,11 @@ impl Backend {
                         }
                     }
                 }
+            }
+
+            if self.hide && !self.moving() && self.seeked_at.elapsed() > 2 * LATE_PICTURE && self.pending_seek.is_none() {
+                // Better this frame than none.
+                (self.hide, self.redraw) = (false, true);
             }
 
             let mut new_frame = false;
@@ -811,12 +851,22 @@ impl Backend {
                     self.has_frame = true;
                     self.passing = None;
                     self.frame_time = Some(pts as f64 / 1e7);
-                    self.pictured |= self.sought.is_none_or(|to| (pts as f64 / 1e7 - to).abs() < 0.002);
+                    // While things are unsettled the old frame comes again and again.
+                    let paused = self.engine.IsPaused().as_bool();
+                    let here = self.sought.is_some_and(|to| {
+                        let off = pts as f64 / 1e7 - to;
+                        if paused { off.abs() < 0.002 } else { (-0.1..0.5).contains(&off) }
+                    });
+                    if here && self.detour.is_none() {
+                        (self.switched, self.unsteady, self.hide) = (None, false, false);
+                        self.sought = self.sought.filter(|_| paused);
+                    }
+                    self.pictured |= here || !self.settling() && !self.hide;
                     // Frames from before the start are asked for all the same: the seek
                     // doesn't get done while the first one is waiting.
                     self.held = self.held.filter(|at| pts as f64 / 1e7 < at - 0.5);
                 }
-                if self.held.is_none() && (hr.0 == 0 || (self.redraw && self.has_frame)) {
+                if self.held.is_none() && !self.hide && (hr.0 == 0 || (self.redraw && self.has_frame)) {
                     self.redraw = false;
                     let read = self.read_frame();
                     trace(format_args!("read hr {:x} {:?}", hr.0, read.as_ref().map(mark)));
@@ -838,7 +888,7 @@ impl Backend {
 
             let duration = self.engine.GetDuration();
             self.snapshot.duration = if duration.is_finite() { duration } else { 0.0 };
-            self.snapshot.position = self.engine.GetCurrentTime();
+            self.snapshot.position = self.detour.unwrap_or_else(|| self.engine.GetCurrentTime());
             self.snapshot.paused = self.engine.IsPaused().as_bool();
             self.snapshot.ended = self.engine.IsEnded().as_bool();
 
