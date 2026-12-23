@@ -235,7 +235,7 @@ impl Engine {
 
         #[cfg(target_os = "macos")]
         {
-            let backend = std::cell::RefCell::new(macos::Backend::new(shared.clone(), wake));
+            let backend = std::cell::RefCell::new(macos::Backend::new(shared.clone(), wake, kick.clone()));
             Self { tx, kick, kicked, shared, backend, rx }
         }
     }

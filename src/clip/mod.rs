@@ -34,9 +34,6 @@ mod system;
 #[cfg(test)]
 mod tests;
 
-/// Every system can export clips. Kept until the UI stops asking.
-pub const SUPPORTED: bool = true;
-
 /// Shortest clip that can be exported, in seconds.
 pub const MIN_LENGTH: f64 = 0.1;
 
