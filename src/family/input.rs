@@ -98,7 +98,7 @@ impl EventEmitter<InputEvent> for TextInput {}
 
 impl TextInput {
     pub fn new(placeholder: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let focus_handle = cx.focus_handle();
+        let focus_handle = cx.focus_handle().tab_stop(true);
         let _subscriptions = vec![
             cx.on_focus(&focus_handle, window, |_, _, cx| cx.emit(InputEvent::Focus)),
             cx.on_blur(&focus_handle, window, |this, _, cx| {

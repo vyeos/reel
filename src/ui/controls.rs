@@ -5,6 +5,7 @@ use gpui::{prelude::*, *};
 
 use super::measure;
 use crate::engine::Status;
+use crate::family::focus;
 use crate::family::kit::{self, ISLAND_GAP, icon, icon_button, menu, menu_heading, menu_row, menu_separator, mono, popover, tip};
 use crate::player::{Drag, Menu, Player, SPEEDS};
 use crate::theme::{self, fs, mono_width, r};
@@ -206,8 +207,7 @@ impl Player {
         let (rate, open) = (self.rate, self.menu == Some(Menu::Speed));
         let changed = (rate - 1.0).abs() > 1e-6;
         let color = if changed { theme::accent() } else { theme::text_muted() };
-        let current = div()
-            .id("speed")
+        let current = focus::control(div().id("speed"), focus::ring(0., 8.))
             .h(px(30.))
             .px(px(8.))
             .flex()

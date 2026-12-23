@@ -26,6 +26,7 @@ actions!(
         Restart,
         ToggleHelp,
         ToggleSettings,
+        CloseWindow,
         Quit,
         ToggleClip,
         MarkStart,
@@ -41,12 +42,14 @@ actions!(
         NextFile,
         PreviousFile,
         NextSubtitles,
+        LoadSubtitles,
     ]
 );
 
 pub const OPEN_KEYS: &str = if cfg!(target_os = "macos") { "Cmd O" } else { "Ctrl O" };
 pub const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "Cmd S" } else { "Ctrl S" };
 pub const TRIM_KEYS: &str = if cfg!(target_os = "macos") { "Cmd T" } else { "Ctrl T" };
+pub const CLOSE_KEYS: &str = if cfg!(target_os = "macos") { "Cmd W" } else { "Ctrl W" };
 pub const SETTINGS_KEYS: &str = if cfg!(target_os = "macos") { "Cmd ," } else { "Ctrl ," };
 
 /// Groups of (keys, what they do).
@@ -80,6 +83,8 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             (OPEN_KEYS, "Open file"),
             ("?", "Shortcuts"),
             (SETTINGS_KEYS, "Settings"),
+            ("Tab", "Go through the controls"),
+            (CLOSE_KEYS, "Close the window"),
         ],
     ),
     (
@@ -103,6 +108,8 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some("Player");
+    // These also work while Settings is open; nothing else reaches the video then.
+    let over = Some("Player || Settings");
     cx.bind_keys([
         KeyBinding::new("space", TogglePlay, ctx),
         KeyBinding::new("k", TogglePlay, ctx),
@@ -113,7 +120,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("m", ToggleMute, ctx),
         KeyBinding::new("f", ToggleFullscreen, ctx),
         KeyBinding::new("f11", ToggleFullscreen, ctx),
-        KeyBinding::new("escape", Escape, ctx),
+        KeyBinding::new("escape", Escape, over),
         KeyBinding::new("]", SpeedUp, ctx),
         KeyBinding::new("[", SpeedDown, ctx),
         KeyBinding::new("backspace", SpeedReset, ctx),
@@ -123,9 +130,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(",", FrameBack, ctx),
         KeyBinding::new("home", Restart, ctx),
         KeyBinding::new("secondary-o", Open, ctx),
-        KeyBinding::new("shift-/", ToggleHelp, ctx),
-        KeyBinding::new("?", ToggleHelp, ctx),
-        KeyBinding::new("secondary-,", ToggleSettings, ctx),
+        KeyBinding::new("shift-/", ToggleHelp, over),
+        KeyBinding::new("?", ToggleHelp, over),
+        KeyBinding::new("secondary-,", ToggleSettings, over),
         KeyBinding::new("c", ToggleClip, ctx),
         KeyBinding::new("i", MarkStart, ctx),
         KeyBinding::new("o", MarkEnd, ctx),
@@ -144,7 +151,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Confirm, Some("Dialog")),
         KeyBinding::new("escape", Escape, Some("Dialog")),
         KeyBinding::new("secondary-q", Quit, None),
-        KeyBinding::new("secondary-w", Quit, None),
+        KeyBinding::new("secondary-w", CloseWindow, None),
     ]);
 }
 

@@ -21,8 +21,24 @@ pub struct Playback {
     moved: bool,
 }
 
+/// The one all of Reel's windows use.
+struct Shared(Entity<Playback>);
+
+impl Global for Shared {}
+
 impl Playback {
-    pub fn load() -> Self {
+    /// The same for all windows, as Settings is. The first call adds the page.
+    pub fn shared(settings: &Entity<panel::Settings>, cx: &mut App) -> Entity<Self> {
+        if let Some(shared) = cx.try_global::<Shared>() {
+            return shared.0.clone();
+        }
+        let playback = cx.new(|_| Self::load());
+        settings.update(cx, |s, cx| s.set_app_page("Playback", "play", playback.clone().into(), cx));
+        cx.set_global(Shared(playback.clone()));
+        playback
+    }
+
+    fn load() -> Self {
         Self::parse(&file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default())
     }
 

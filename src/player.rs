@@ -192,14 +192,15 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(initial: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
-        let settings = cx.new(|cx| Settings::new(&crate::APP, keys::shortcuts(), cx));
-        let playback = cx.new(|_| Playback::load());
-        settings.update(cx, |s, cx| s.set_app_page("Playback", "play", playback.clone().into(), cx));
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let settings = Settings::shared(&crate::APP, keys::shortcuts, cx);
+        let playback = Playback::shared(&settings, cx);
         let settings_events = [
-            cx.subscribe(&settings, |this, _, _: &Closed, cx| {
-                this.settings_open = false;
-                cx.notify();
+            cx.subscribe_in(&settings, window, |this, _, closed: &Closed, window, cx| {
+                if closed.window == window.window_handle().window_id() {
+                    this.settings_open = false;
+                    cx.notify();
+                }
             }),
             // The title bar shows the update button.
             cx.observe(&settings, |_, _, cx| cx.notify()),
@@ -236,7 +237,7 @@ impl Player {
         engine.send(Command::SetVolume(volume));
         engine.send(Command::SetMuted(muted));
 
-        let mut player = Self {
+        Self {
             engine,
             commands,
             focus_handle: cx.focus_handle(),
@@ -302,11 +303,7 @@ impl Player {
             last_poke: Instant::now(),
             _pump: pump,
             _driver: driver,
-        };
-        if let Some(path) = initial {
-            player.open(path, cx);
         }
-        player
     }
 
     // ----- engine plumbing -------------------------------------------------

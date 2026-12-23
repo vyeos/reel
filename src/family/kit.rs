@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use gpui::{prelude::*, *};
 
+use super::focus::{self, control, ring};
 use super::look as theme;
 use super::look::{fs, r};
+use super::menu;
 
 /// The title bar's height.
 pub const TITLEBAR_H: f32 = 42.;
@@ -29,11 +31,13 @@ pub fn dock_room() -> f32 {
 
 // The window
 
-/// The window's root: its background, font and text color. Key context, actions
-/// and the regions go on top of it.
-pub fn window_root(id: &'static str, window: &Window) -> Stateful<Div> {
+/// The window's root: its background, font and text color, moving between the
+/// controls with Tab ([`focus`]) and the right-click menu ([`menu`]). Key
+/// context, actions and the regions go on top of it. `home` is the content's
+/// focus handle: it has the keys whenever nothing else does.
+pub fn window_root(id: &'static str, home: &FocusHandle, window: &Window) -> Stateful<Div> {
     theme::match_frame(window);
-    div()
+    let root = div()
         .id(id)
         .relative()
         .size_full()
@@ -42,7 +46,8 @@ pub fn window_root(id: &'static str, window: &Window) -> Stateful<Div> {
         .bg(theme::window())
         .font_family(theme::ui_font())
         .text_size(fs(UI_SIZE))
-        .text_color(theme::text())
+        .text_color(theme::text());
+    focus::root(root, home).child(menu::Host)
 }
 
 /// The title bar: `left` takes the room there is, `right` stays at the window
@@ -295,7 +300,8 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, on: bool, enabled: bool
         .rounded(r(9.))
         .when(on, |d| d.bg(theme::accent_subtle()))
         .when(enabled, |d| {
-            d.cursor_pointer()
+            control(d, ring(0., 0.))
+                .cursor_pointer()
                 .when(!on, |d| d.hover(|s| s.bg(theme::hover())))
                 .active(|s| s.bg(theme::active()))
         })
@@ -319,11 +325,12 @@ pub enum Kind {
 
 /// A 30 px text button.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Kind, enabled: bool) -> Stateful<Div> {
+    let pad = if kind == Kind::Quiet { 10. } else { 14. };
     div()
         .id(id)
         .flex_none()
         .h(px(30.))
-        .px(px(if kind == Kind::Quiet { 10. } else { 14. }))
+        .px(px(pad))
         .flex()
         .items_center()
         .gap(px(8.))
@@ -338,7 +345,10 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Ki
             Kind::Quiet => d.text_color(theme::text_muted()),
         })
         .when(enabled, |d| {
-            d.cursor_pointer().map(|d| match kind {
+            let ring = ring(if kind == Kind::Plain { 1. } else { 0. }, pad);
+            // On the accent an accent ring wouldn't show.
+            let ring = move |s| if kind == Kind::Primary { ring(s).border_color(theme::text()) } else { ring(s) };
+            control(d, ring).cursor_pointer().map(|d| match kind {
                 Kind::Primary => d.hover(|s| s.bg(theme::accent_hover())).active(|s| s.opacity(0.85)),
                 _ => d
                     .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
@@ -371,8 +381,7 @@ pub fn segments() -> Div {
 
 /// One of a few choices, side by side in [`segments`].
 pub fn segment(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -> Stateful<Div> {
-    div()
-        .id(id)
+    control(div().id(id), ring(0., 10.))
         .h_full()
         .px(px(10.))
         .flex()
@@ -390,8 +399,7 @@ pub fn segment(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool
 
 /// A choice on its own in a bar (an aspect ratio, match case).
 pub fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -> Stateful<Div> {
-    div()
-        .id(id)
+    control(div().id(id), ring(0., 9.))
         .flex_none()
         .h(px(28.))
         .px(px(9.))
@@ -416,8 +424,8 @@ pub fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -
 pub fn toggle(id: &'static str, on: bool, moved: bool) -> Stateful<Div> {
     let place = move |t: f32| px(3. + 18. * if on { t } else { 1. - t });
     let knob = div().absolute().top(px(2.)).size(px(18.)).rounded(theme::pill()).bg(gpui::white());
-    div()
-        .id(id)
+    // The knob is placed from the edge: no border to push it.
+    control(div().id(id), |s| s.border_color(theme::text()))
         .relative()
         .flex_none()
         .w(px(44.))
@@ -516,6 +524,20 @@ pub fn menu_row(
     enabled: bool,
     combo: Option<&str>,
 ) -> Stateful<Div> {
+    let row = menu_row_at(id, text, checked, enabled, combo, false);
+    if enabled { control(row, ring(0., 9.)) } else { row }
+}
+
+/// A [`menu_row`] in a menu that follows the arrow keys itself: `at` is the
+/// row they are on.
+pub(super) fn menu_row_at(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    checked: Option<bool>,
+    enabled: bool,
+    combo: Option<&str>,
+    at: bool,
+) -> Stateful<Div> {
     let on = checked == Some(true);
     div()
         .id(id)
@@ -526,7 +548,8 @@ pub fn menu_row(
         .items_center()
         .gap(px(12.))
         .rounded(r(8.))
-        .text_color(if on { theme::text() } else { theme::text_muted() })
+        .text_color(if on || at { theme::text() } else { theme::text_muted() })
+        .when(at, |d| d.bg(theme::hover()))
         .map(|d| {
             if enabled {
                 d.cursor_pointer()
@@ -560,20 +583,20 @@ pub fn menu_separator() -> Div {
 }
 
 /// A dialog in the middle of the window, over a scrim. Put the content on
-/// `card`; handle a click on the returned layer to close it.
+/// `card`; handle a click on the returned layer to close it. It has the keys
+/// while it is there, and Tab stays inside it ([`focus::keep`]). The app gives
+/// the window's root another key context meanwhile, so that its own shortcuts
+/// don't act behind the dialog.
 pub fn dialog_layer(id: &'static str, card: impl IntoElement) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()
         .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
         .p(px(16.))
         .bg(theme::scrim())
         .occlude()
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-        .child(card)
+        .child(focus::keep(card))
 }
 
 /// The dialog itself: 16 px corners, 20 px around its content, which stacks
@@ -626,7 +649,9 @@ pub fn name_button(name: SharedString, enabled: bool, open: bool) -> Stateful<Di
         .font_weight(FontWeight::MEDIUM)
         .text_color(if enabled { theme::text() } else { theme::text_faint() })
         .when(enabled, |d| {
-            d.cursor_pointer().map(|d| if open { d.bg(theme::active()) } else { d.hover(|s| s.bg(theme::hover())) })
+            control(d, ring(0., 9.))
+                .cursor_pointer()
+                .map(|d| if open { d.bg(theme::active()) } else { d.hover(|s| s.bg(theme::hover())) })
         })
         .child(one_line(name))
         .when(enabled, |d| d.child(icon("down", 12., theme::text_faint())))
@@ -659,9 +684,14 @@ struct Tip {
     path: bool,
 }
 
+/// GPUI puts a tooltip right at the pointer, over the button's neighbours. This
+/// much nothing above and below it (it opens upward near the bottom) moves it
+/// clear of a 30 px button.
+const TIP_CLEAR: f32 = 26.;
+
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        surface()
+        let tip = surface()
             .flex_row()
             .items_center()
             .gap(px(8.))
@@ -673,7 +703,8 @@ impl Render for Tip {
             .when(self.path, |d| d.max_w(px(420.)).font_family(theme::mono_font()).text_size(fs(11.)).line_height(px(16.)))
             // In a box of its own a long path wraps; in the row it would run out of it.
             .child(div().min_w_0().child(self.label.clone()))
-            .when_some(self.keys.clone(), |d, combo| d.child(keys(&combo)))
+            .when_some(self.keys.clone(), |d, combo| d.child(keys(&combo)));
+        div().py(px(TIP_CLEAR)).child(tip)
     }
 }
 

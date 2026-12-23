@@ -10,8 +10,12 @@ use crate::assets::LOGO;
 use crate::crop::Handle;
 use crate::engine::{Command, Status};
 use crate::family::kit::{self, ISLAND_GAP, ISLAND_H, Kind, button, hint, icon, mono};
+use crate::family::menu;
 use crate::family::panel::Page;
-use crate::keys::OPEN_KEYS;
+use crate::keys::{
+    LoadSubtitles, NextFile, OPEN_KEYS, Open, PreviousFile, RotateCw, SETTINGS_KEYS, SaveFrame, ToggleClip, ToggleCrop,
+    ToggleFullscreen, ToggleHelp, TogglePlay, ToggleSettings,
+};
 use crate::player::{CropDrag, FORMATS, Player, VOLUME_STEP, crop_to_screen};
 use crate::theme::{self, fs, r};
 use crate::times::format_time;
@@ -57,6 +61,15 @@ impl Player {
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     if this.crop_edit.is_some() {
                         this.crop_press(event, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // Cropping, a press belongs to the crop.
+                    if this.crop_edit.is_none() {
+                        menu::show(event.position, this.menu_items(), window, cx);
                     }
                 }),
             )
@@ -148,6 +161,38 @@ impl Player {
                         s.border_color(theme::accent()).bg(theme::accent_subtle())
                     }),
             )
+    }
+
+    /// The right-click menu: what the controls do, for when they are hidden.
+    fn menu_items(&self) -> Vec<menu::Item> {
+        let open = menu::action("Open file", Open).keys(OPEN_KEYS);
+        let settings = menu::action("Settings", ToggleSettings).keys(SETTINGS_KEYS);
+        let shortcuts = menu::action("Shortcuts", ToggleHelp).keys("?");
+        let Some(path) = self.source.clone() else { return vec![open, settings, shortcuts] };
+        let (ready, video) = (self.ready(), self.frame_available());
+        let mut items = vec![
+            menu::action(if self.playing() { "Pause" } else { "Play" }, TogglePlay).keys("Space").enabled(ready),
+        ];
+        if self.files.len() > 1 {
+            items.push(menu::action("Next file", NextFile).keys("N"));
+            items.push(menu::action("Previous file", PreviousFile).keys("P"));
+        }
+        items.extend([
+            menu::separator(),
+            menu::action("Load subtitles…", LoadSubtitles).enabled(ready),
+            menu::action("Clip", ToggleClip).keys("C").enabled(ready && !self.busy()),
+            menu::action("Crop", ToggleCrop).keys("Shift C").enabled(self.crop_available()),
+            menu::action("Rotate", RotateCw).keys("R").enabled(video),
+            menu::action("Save frame as image", SaveFrame).keys("Shift S").enabled(video),
+            menu::separator(),
+            menu::action(if self.fullscreen { "Exit full screen" } else { "Full screen" }, ToggleFullscreen).keys("F"),
+            menu::item(kit::SHOW_IN_FOLDER, move |_, cx| cx.reveal_path(&path)),
+            menu::separator(),
+            open,
+            settings,
+            shortcuts,
+        ]);
+        items
     }
 
     /// The stage less what the floating controls cover.
