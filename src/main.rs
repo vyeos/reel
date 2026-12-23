@@ -6,6 +6,8 @@
 //! - [`ui`]: everything that draws, one file per region of the window
 //! - [`keys`]: the actions and their keys
 //! - [`clip`]: saving a range of the file as a new clip, or trimming it
+//! - [`media`]: reading and writing MP4 and MKV files without the system's help: tracks,
+//!   subtitles, and cutting without encoding
 //! - [`crop`]: crop geometry; [`frame`]: saving a frame as a picture; [`times`]: times as text
 //! - [`theme`]: the shared look, and Reel's own colors and sizes
 //! - [`prefs`]: Reel's own settings (seek step), a page of the Settings window
@@ -25,6 +27,7 @@ mod family;
 mod platform;
 mod frame;
 mod keys;
+mod media;
 mod player;
 mod prefs;
 mod theme;

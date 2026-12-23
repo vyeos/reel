@@ -6,6 +6,12 @@ description = "Reel: a minimal, fast video player"
 license = "MIT"
 repository = "https://github.com/vyeos/reel"
 
+# Plays files with the real engine. macOS only does that on the main thread, which
+# ordinary tests don't run on.
+[[test]]
+name = "engine"
+harness = false
+
 [dependencies]
 anyhow = "1"
 flume = { version = "0.11", default-features = false, features = ["async"] }
@@ -15,6 +21,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = "0.6"
 # Checks downloaded updates against the release's SHA256SUMS (src/family/update.rs).
 sha2 = "0.10"
+# Subtitles that MKV files store compressed (src/media/mkv.rs).
+miniz_oxide = "0.8"
 # The text box (src/family/input.rs).
 unicode-segmentation = "1"
 
