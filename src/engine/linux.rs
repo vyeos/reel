@@ -1,16 +1,16 @@
 //! Linux backend: GStreamer's `playbin`.
 //!
 //! `playbin` picks the demuxer and decoders (VA-API in hardware where the
-//! plugins are installed), plays audio and keeps A/V in sync. A `videocrop` sits
-//! right after the decoder (as playbin's video filter), and the picture ends in a
-//! small sink bin:
+//! plugins are installed), plays audio and keeps A/V in sync. The picture ends in
+//! a small sink bin:
 //!
 //! ```text
 //! videoconvert ! videoscale ! capsfilter (BGRA, display size) ! appsink
 //! ```
 //!
-//! so frames arrive already cropped, converted and scaled to the size they are
-//! shown at. The appsink keeps one buffer and drops late ones; its callback hands
+//! so frames arrive already converted and scaled to the size they are shown at. A
+//! crop is made when they are copied out: a `videocrop` in the pipeline makes every
+//! file take a tenth of a second longer to open, cropped or not. The appsink keeps one buffer and drops late ones; its callback hands
 //! each frame straight to the UI.
 
 use std::path::{Path, PathBuf};
@@ -85,6 +85,12 @@ impl View {
     fn turn(&self) -> u16 {
         (self.rotation.load(Ordering::Relaxed) + self.own_turn.load(Ordering::Relaxed)) % 360
     }
+
+    /// The crop on the picture as it is stored.
+    fn crop(&self) -> Option<Region> {
+        let own_turn = self.own_turn.load(Ordering::Relaxed);
+        self.fit.lock().unwrap().crop.map(|c| c.turned(u32::from((360 - own_turn) % 360)))
+    }
 }
 
 /// The size frames are to have, and what it depends on.
@@ -108,7 +114,6 @@ struct Backend {
     wake: flume::Sender<()>,
     playbin: gst::Element,
     capsfilter: gst::Element,
-    crop: gst::Element,
     bus: gst::Bus,
     view: Arc<View>,
     path: PathBuf,
@@ -140,10 +145,6 @@ impl Backend {
 
         let playbin = make("playbin")?;
         playbin.set_property_from_str("flags", PLAY_FLAGS);
-        let crop = gst::ElementFactory::make("videocrop")
-            .build()
-            .map_err(|_| "GStreamer element 'videocrop' is missing. Install gstreamer1.0-plugins-good.".to_string())?;
-        playbin.set_property("video-filter", &crop);
         let convert = make("videoconvert")?;
         let scale = make("videoscale")?;
         let capsfilter = make("capsfilter")?;
@@ -160,7 +161,7 @@ impl Backend {
                     if view.held.load(Ordering::Relaxed) {
                         return;
                     }
-                    if let Some(frame) = frame_from_sample(&sample, view.turn()) {
+                    if let Some(frame) = frame_from_sample(&sample, view.crop(), view.turn()) {
                         let segment = sample.segment().and_then(|s| s.downcast_ref::<gst::ClockTime>());
                         let end = sample.buffer().and_then(|b| Some(b.pts()? + b.duration()?));
                         let time = segment.and_then(|s| s.to_stream_time(end));
@@ -194,7 +195,7 @@ impl Backend {
         bin.add_many([&convert, &scale, &capsfilter, appsink.upcast_ref()]).map_err(|e| e.to_string())?;
         gst::Element::link_many([&convert, &scale, &capsfilter, appsink.upcast_ref()]).map_err(|e| e.to_string())?;
         let sink_pad = convert.static_pad("sink").ok_or("videoconvert has no sink pad")?;
-        watch_input(&crop, &capsfilter, &view, &shared)?;
+        watch_input(&sink_pad, &capsfilter, &view, &shared);
         let ghost = gst::GhostPad::with_target(&sink_pad).map_err(|e| e.to_string())?;
         bin.add_pad(&ghost).map_err(|e| e.to_string())?;
         playbin.set_property("video-sink", &bin);
@@ -210,7 +211,6 @@ impl Backend {
             wake,
             playbin,
             capsfilter,
-            crop,
             bus,
             view,
             path: PathBuf::new(),
@@ -313,9 +313,6 @@ impl Backend {
             Command::SetCrop(crop) => {
                 let crop = crop.filter(|c| !c.is_full());
                 if std::mem::replace(&mut self.view.fit.lock().unwrap().crop, crop) != crop {
-                    if let Some(size) = self.stored_size() {
-                        set_crop(&self.crop, crop, self.view.own_turn.load(Ordering::Relaxed), size);
-                    }
                     self.update_scale();
                     self.redraw();
                 }
@@ -469,10 +466,6 @@ impl Backend {
         gst_video::VideoInfo::from_caps(&*pad.current_caps()?).ok()
     }
 
-    fn stored_size(&self) -> Option<(u32, u32)> {
-        self.stored().map(|info| (info.width(), info.height()))
-    }
-
     /// Display size (pixel aspect ratio and own turn applied) of the current video stream.
     fn display_size(&self) -> Option<(u32, u32)> {
         upright_size(&self.stored()?, self.view.own_turn.load(Ordering::Relaxed))
@@ -516,10 +509,9 @@ impl Backend {
     /// screen was made smaller. Off this thread, since it takes a moment.
     fn capture(&self, reply: flume::Sender<Frame>) {
         let (path, at) = (self.path.clone(), self.position());
-        let (crop, turn) = (self.view.fit.lock().unwrap().crop, self.view.turn());
-        let own = self.view.own_turn.load(Ordering::Relaxed);
+        let (crop, turn) = (self.view.crop(), self.view.turn());
         let _ = std::thread::Builder::new().name("capture".into()).spawn(move || {
-            if let Some(frame) = frame_at(&path, at, crop, own, turn) {
+            if let Some(frame) = frame_at(&path, at, crop, turn) {
                 let _ = reply.send(frame);
             }
         });
@@ -647,10 +639,9 @@ impl Backend {
 
 /// Watches what comes out of the decoder: learns its size and turn before the first
 /// frame is made, and leaves frames out while the window is hidden.
-fn watch_input(crop: &gst::Element, capsfilter: &gst::Element, view: &Arc<View>, shared: &Arc<Shared>) -> Result<(), String> {
-    let pad = crop.static_pad("sink").ok_or("videocrop has no sink pad")?;
+fn watch_input(pad: &gst::Pad, capsfilter: &gst::Element, view: &Arc<View>, shared: &Arc<Shared>) {
     let (view, shared) = (view.clone(), shared.clone());
-    let (crop, capsfilter) = (crop.downgrade(), capsfilter.downgrade());
+    let capsfilter = capsfilter.downgrade();
     let last = Mutex::new(Duration::ZERO);
     let kinds = gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::BUFFER;
     pad.add_probe(kinds, move |pad, info| {
@@ -666,10 +657,8 @@ fn watch_input(crop: &gst::Element, capsfilter: &gst::Element, view: &Arc<View>,
                     _ => None,
                 };
                 let info = caps.and_then(|c| gst_video::VideoInfo::from_caps(&c).ok());
-                if let (Some(info), Some(crop), Some(capsfilter)) = (info, crop.upgrade(), capsfilter.upgrade()) {
+                if let (Some(info), Some(capsfilter)) = (info, capsfilter.upgrade()) {
                     let turn = view.own_turn.load(Ordering::Relaxed);
-                    let region = view.fit.lock().unwrap().crop;
-                    set_crop(&crop, region, turn, (info.width(), info.height()));
                     if let Some(size) = upright_size(&info, turn) {
                         fit(&view, &capsfilter, size);
                     }
@@ -690,7 +679,6 @@ fn watch_input(crop: &gst::Element, capsfilter: &gst::Element, view: &Arc<View>,
         }
         gst::PadProbeReturn::Ok
     });
-    Ok(())
 }
 
 /// Sets the size frames are made at for a picture of `display` size (upright).
@@ -698,7 +686,15 @@ fn watch_input(crop: &gst::Element, capsfilter: &gst::Element, view: &Arc<View>,
 fn fit(view: &View, capsfilter: &gst::Element, display: (u32, u32)) -> bool {
     let mut fit = view.fit.lock().unwrap();
     let rotation = view.rotation.load(Ordering::Relaxed);
-    let (w, h) = output_size(cropped_size(display, fit.crop), fit.viewport, rotation);
+    // The size of the whole picture at which the part that is shown fits.
+    let part = cropped_size(display, fit.crop);
+    let shown = output_size(part, fit.viewport, rotation);
+    let scaled = |whole: u32, part: u32, shown: u32| match fit.crop {
+        None => shown,
+        Some(_) if shown >= part => whole,
+        Some(_) => (u64::from(whole) * u64::from(shown)).div_ceil(u64::from(part)) as u32,
+    };
+    let (w, h) = (scaled(display.0, part.0, shown.0), scaled(display.1, part.1, shown.1));
     // Frames come out as stored and are turned when they are copied out.
     let size = if view.own_turn.load(Ordering::Relaxed) % 180 == 90 { (h, w) } else { (w, h) };
     if size == fit.scaled_to {
@@ -725,41 +721,25 @@ fn orientation(tags: &gst::TagListRef) -> Option<u16> {
     Some(value.get().rsplit('-').next().and_then(|n| n.parse::<u16>().ok()).unwrap_or(0) % 360)
 }
 
-/// Sets which part of the stored picture (`size`) goes on to the scaler. The region is
-/// drawn on the upright picture, so it turns back by `turn` first.
-fn set_crop(crop: &gst::Element, region: Option<Region>, turn: u16, size: (u32, u32)) {
-    let (x, y, w, h) = match region {
-        Some(region) => region.turned(u32::from((360 - turn) % 360)).pixels(size),
-        None => (0, 0, size.0, size.1),
-    };
-    for (side, value) in [("left", x), ("top", y), ("right", size.0 - x - w), ("bottom", size.1 - y - h)] {
-        if crop.property::<i32>(side) != value as i32 {
-            crop.set_property(side, value as i32);
-        }
-    }
-}
-
 /// Decodes the frame shown at a time, at the video's own size.
-fn frame_at(path: &Path, at: f64, region: Option<Region>, own_turn: u16, turn: u16) -> Option<Frame> {
+fn frame_at(path: &Path, at: f64, crop: Option<Region>, turn: u16) -> Option<Frame> {
     let pipeline = gst::parse::launch(
-        "uridecodebin name=source caps=video/x-raw ! videoconvert ! videocrop name=crop ! videoconvert ! videoscale \
+        "uridecodebin name=source caps=video/x-raw ! videoconvert ! videoscale \
          ! video/x-raw,format=BGRA,pixel-aspect-ratio=1/1 ! appsink name=sink sync=false max-buffers=1",
     )
     .ok()?
     .downcast::<gst::Pipeline>()
     .ok()?;
     pipeline.by_name("source")?.set_property("uri", gst::glib::filename_to_uri(path, None).ok()?.as_str());
-    let (crop, sink) = (pipeline.by_name("crop")?, pipeline.by_name("sink")?.downcast::<gst_app::AppSink>().ok()?);
+    let sink = pipeline.by_name("sink")?.downcast::<gst_app::AppSink>().ok()?;
     let wait = gst::ClockTime::from_seconds(20);
     let frame = || {
         pipeline.set_state(gst::State::Paused).ok()?;
         pipeline.state(wait).0.ok()?;
-        let info = gst_video::VideoInfo::from_caps(&*crop.static_pad("sink")?.current_caps()?).ok()?;
-        set_crop(&crop, region, own_turn, (info.width(), info.height()));
         let flags = gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE;
         pipeline.seek_simple(flags, gst::ClockTime::from_seconds_f64(at.max(0.0))).ok()?;
         pipeline.state(wait).0.ok()?;
-        frame_from_sample(&sink.pull_preroll().ok()?, turn)
+        frame_from_sample(&sink.pull_preroll().ok()?, crop, turn)
     };
     let frame = frame();
     let _ = pipeline.set_state(gst::State::Null);
@@ -776,12 +756,14 @@ fn bgra_caps(size: Option<(u32, u32)>) -> gst::Caps {
     caps.build()
 }
 
-fn frame_from_sample(sample: &gst::Sample, rotation: u16) -> Option<Frame> {
+fn frame_from_sample(sample: &gst::Sample, crop: Option<Region>, rotation: u16) -> Option<Frame> {
     let info = gst_video::VideoInfo::from_caps(sample.caps()?).ok()?;
     let buffer = sample.buffer()?;
     let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer, &info).ok()?;
     let data = frame.plane_data(0).ok()?;
     let stride = frame.plane_stride()[0] as usize;
     // Converted from YUV, so alpha is already opaque.
-    Some(copy_rotated(data, stride, info.width(), info.height(), rotation))
+    let size = (info.width(), info.height());
+    let (x, y, w, h) = crop.map_or((0, 0, size.0, size.1), |c| c.pixels(size));
+    Some(copy_rotated(&data[y as usize * stride + x as usize * 4..], stride, w, h, rotation))
 }
