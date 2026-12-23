@@ -34,9 +34,12 @@ use super::{
     publish_error,
 };
 use crate::crop::Region;
+use crate::media::order;
 
 /// How long after a command or a seek its picture is looked for at every vblank.
 const SETTLE: Duration = Duration::from_millis(600);
+/// How long the seek to where a file starts may take before it is asked for again.
+const LATE_START: Duration = Duration::from_secs(2);
 /// Exact seeks that take longer than this show the keyframe before first.
 const SLOW_SEEK: Duration = Duration::from_millis(150);
 
@@ -180,7 +183,8 @@ struct Backend {
     /// Where to start once the file is understood.
     start_at: Option<f64>,
     /// Frames are not to be shown yet: the file is still going to where it starts.
-    held: bool,
+    held: Option<f64>,
+    held_since: Instant,
     /// When the frame on screen is due, in seconds.
     frame_time: Option<f64>,
     /// Where the last step back went, while nothing has moved since.
@@ -242,7 +246,8 @@ impl Backend {
                 exact_since: None,
                 exact_took: Duration::ZERO,
                 start_at: None,
-                held: false,
+                held: None,
+                held_since: Instant::now(),
                 frame_time: None,
                 stepped_to: None,
                 busy_until: Instant::now(),
@@ -417,7 +422,7 @@ impl Backend {
         self.exact_since = None;
         self.exact_took = Duration::ZERO;
         self.start_at = None;
-        self.held = false;
+        self.held = None;
         self.frame_time = None;
         self.stepped_to = None;
         self.sounds.clear();
@@ -485,7 +490,8 @@ impl Backend {
                     self.snapshot.audio_track = self.sounds.iter().position(selected).unwrap_or(0);
                     if let Some(at) = self.start_at.take() {
                         let _ = self.engine.SetCurrentTimeEx(at, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL);
-                        self.held = true;
+                        self.held = Some(at);
+                        self.held_since = Instant::now();
                     }
                     let _ = self.engine.Play();
                     self.redraw = true;
@@ -496,7 +502,7 @@ impl Backend {
                     self.redraw = true;
                 }
                 MF_MEDIA_ENGINE_EVENT_SEEKED => {
-                    self.held = false;
+                    self.held = None;
                     self.redraw = true;
                     if let Some(since) = self.exact_since.take() {
                         self.exact_took = since.elapsed();
@@ -554,7 +560,17 @@ impl Backend {
                     inner.vt == VT_CLSID && inner.Anonymous.puuid.as_ref().is_some_and(|id| *id == MFMediaType_Audio)
                 })
             };
-            (0..self.engine.GetNumberOfStreams().unwrap_or(0)).filter(is_sound).collect()
+            let mut sounds: Vec<u32> = (0..self.engine.GetNumberOfStreams().unwrap_or(0)).filter(is_sound).collect();
+            if sounds.len() > 1 {
+                order::sort_streams(&mut sounds, &order::track_ids_of(self.subtitles.video()), |&s| s);
+            }
+            for &s in &sounds {
+                for key in [MF_SD_LANGUAGE, MF_SD_STREAM_NAME] {
+                    let value = self.engine.GetStreamAttribute(s, &key).map(|v| v.to_string());
+                    println!("DIAG engine stream {s}: {value:?}");
+                }
+            }
+            sounds
         }
     }
 
@@ -605,7 +621,11 @@ impl Backend {
             let mut new_frame = false;
             // A hidden window gets a frame now and then, to find out that it is back.
             let hidden = self.playing() && !self.redraw && self.shared.unseen();
-            if self.snapshot.has_video && !self.held && !(hidden && self.last_look.elapsed() < UNSEEN_INTERVAL) {
+            if self.held.is_some() && self.held_since.elapsed() > LATE_START {
+                // Lost, it seems: once more, now that the file is under way.
+                self.pending_seek = self.pending_seek.or(self.held.take().map(|at| (at, false)));
+            }
+            if self.snapshot.has_video && !(hidden && self.last_look.elapsed() < UNSEEN_INTERVAL) {
                 self.last_look = Instant::now();
                 let mut pts = 0i64;
                 let hr = (Interface::vtable(&self.engine).base__.OnVideoStreamTick)(Interface::as_raw(&self.engine), &mut pts);
@@ -613,8 +633,11 @@ impl Backend {
                 if hr.0 == 0 {
                     self.has_frame = true;
                     self.frame_time = Some(pts as f64 / 1e7);
+                    // Frames from before the start are asked for all the same: the seek
+                    // doesn't get done while the first one is waiting.
+                    self.held = self.held.filter(|at| pts as f64 / 1e7 < at - 0.5);
                 }
-                if hr.0 == 0 || (self.redraw && self.has_frame) {
+                if self.held.is_none() && (hr.0 == 0 || (self.redraw && self.has_frame)) {
                     self.redraw = false;
                     if let Some(frame) = self.read_frame() {
                         self.shared.put_frame(frame);

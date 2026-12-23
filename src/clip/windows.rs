@@ -188,6 +188,7 @@ unsafe fn transcode(
                 _ => {}
             }
         }
+        media::order::sort_streams(&mut sounds, &media::order::track_ids(&reader), |s| s.0);
         if video.is_none() && sounds.is_empty() {
             return Err(Error::Failed("This file has no picture or sound to save.".into()));
         }
@@ -617,8 +618,15 @@ pub(super) fn decode(path: &Path) -> super::tests::Seen {
         // Without video processing, frames come the way they are stored.
         let mut seen = Seen { turn: info.of(Kind::Video).next().map_or(0, |t| t.turn), ..Seen::default() };
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)?;
+        let ids = media::order::track_ids(&reader);
+        println!("DIAG ids {ids:?}");
+        let mut streams = Vec::new();
         for index in 0.. {
             let Ok(native) = reader.GetNativeMediaType(index, 0) else { break };
+            streams.push((index, native));
+        }
+        media::order::sort_streams(&mut streams, &ids, |s| s.0);
+        for (index, native) in streams {
             let major = native.GetMajorType()?;
             if major != MFMediaType_Video && major != MFMediaType_Audio {
                 continue;
@@ -665,15 +673,15 @@ pub(super) fn decode(path: &Path) -> super::tests::Seen {
                         seen.pictures.push(Picture { time: time as f64 / HNS, width: w, height: h, luma: plane(0, h), cb, cr });
                     } else {
                         let out = &mut seen.sounds.last_mut().unwrap().1;
-                        // Sound that says it starts later is preceded by silence.
-                        let at = (time as f64 / HNS * 48_000.0).round() as usize;
-                        if at.abs_diff(out.len()) > 2 {
-                            println!("DIAG at {} said {at}, {} long", out.len(), data.len() / block);
-                        }
+                        // Sound that says it starts later is preceded by silence, and what
+                        // is due before the start isn't played.
+                        let at = (time as f64 / HNS * 48_000.0).round() as i64;
                         if out.is_empty() {
-                            out.resize(at, 0);
+                            println!("DIAG first at {at}, {} long", data.len() / block);
+                            out.resize(at.max(0) as usize, 0);
                         }
-                        out.extend(data.chunks_exact(block).map(|s| i16::from_le_bytes([s[0], s[1]])));
+                        let early = if out.is_empty() { at.min(0).unsigned_abs() as usize } else { 0 };
+                        out.extend(data.chunks_exact(block).skip(early).map(|s| i16::from_le_bytes([s[0], s[1]])));
                     }
                     buffer.Unlock()?;
                 }

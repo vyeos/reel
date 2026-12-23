@@ -178,6 +178,12 @@ impl Subtitles {
         self.select(Some(inside + index), position);
     }
 
+    /// The file that is open.
+    #[cfg(windows)]
+    pub(super) fn video(&self) -> &Path {
+        &self.video
+    }
+
     /// The keyframe nearest to a moment, if they are known.
     #[cfg(windows)]
     pub(super) fn keyframe_near(&self, at: f64) -> Option<f64> {

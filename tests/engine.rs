@@ -38,12 +38,16 @@ fn main() {
         ("plays sound alone, at the speed picked before", plays_sound_alone),
         ("says why a file can't be played", explains_failures),
     ];
+    let mut failed = 0;
     for (name, check) in checks {
         let began = Instant::now();
         println!("     {name}");
-        check();
-        println!("ok   {name} ({:.1} s)", began.elapsed().as_secs_f64());
+        let fine = std::panic::catch_unwind(check).is_ok();
+        failed += usize::from(!fine);
+        println!("{} {name} ({:.1} s)", if fine { "ok  " } else { "FAIL" }, began.elapsed().as_secs_f64());
     }
+    // The rest is still worth knowing when one fails.
+    assert!(failed == 0, "{failed} of {} checks failed", checks.len());
 }
 
 struct Player {

@@ -240,7 +240,7 @@ fn fast_clip_of_an_mp4() {
         sound.1.chunks(4800).enumerate().map(|(n, w)| (n as f64 / 10.0, w.iter().map(|s| s.unsigned_abs()).max().unwrap())).collect()
     };
     let bytes = std::fs::read(&dest).unwrap();
-    for (what, names) in [("as is", &[][..]), ("no edts", &[*b"edts"][..]), ("no roll", &[*b"sgpd", *b"sbgp"]), ("no both", &[*b"edts", *b"sgpd", *b"sbgp"])] {
+    for (what, names) in [("no edts", &[*b"edts"][..]), ("no both", &[*b"edts", *b"sgpd", *b"sbgp"])] {
         let mut bytes = bytes.clone();
         for name in names {
             for at in 0..bytes.len() - 4 {

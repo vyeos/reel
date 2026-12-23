@@ -315,12 +315,16 @@ impl Backend {
     /// Reads the frame on screen from the file again, at its own size: what is on
     /// screen was made smaller. Off this thread, since it takes a moment.
     fn capture(&self, reply: flume::Sender<Frame>) {
+        self.read_shown(move |frame| drop(reply.send(frame)));
+    }
+
+    fn read_shown(&self, use_it: impl FnOnce(Frame) + Send + 'static) {
         let (path, at) = (self.path.clone(), self.target());
         let (crop, turn) = (self.stored_crop(), (self.rotation + self.own_turn) % 360);
         let _ = std::thread::Builder::new().name("capture".into()).spawn(move || {
             let frame = objc2::rc::autoreleasepool(|_| unsafe { frame_at(&path, at, crop, turn) });
             if let Some(frame) = frame {
-                let _ = reply.send(frame);
+                use_it(frame);
             }
         });
     }
@@ -403,8 +407,19 @@ impl Backend {
                 // Nor does it always get one from a seek to where the player is already:
                 // so go a hair further, which is the same frame.
                 self.reminders += 1;
-                self.owed_since = Some(Instant::now()).filter(|_| self.reminders < 10);
-                self.pending_seek = Some((self.target() + 0.0005, false));
+                println!("DIAG reminder {} at {}", self.reminders, item.currentTime().seconds());
+                if self.reminders < 3 {
+                    self.owed_since = Some(Instant::now());
+                    self.pending_seek = Some((self.target() + 0.0005, false));
+                } else {
+                    // Then it is read from the file.
+                    (self.owed_since, self.reminders) = (None, 0);
+                    let (shared, wake) = (self.shared.clone(), self.wake.clone());
+                    self.read_shown(move |frame| {
+                        shared.put_frame(frame);
+                        let _ = wake.try_send(());
+                    });
+                }
             }
             if self.redraw {
                 self.redraw = false;
