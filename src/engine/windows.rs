@@ -47,14 +47,10 @@ fn trace(text: std::fmt::Arguments) {
     }
 }
 
-fn variant(name: &str) -> bool {
-    std::env::var("REEL_TRACE").is_ok_and(|v| v == name)
-}
-
 /// How long after a command or a seek its picture is looked for at every vblank.
 const SETTLE: Duration = Duration::from_millis(600);
 /// How long the seek to where a file starts may take before it is asked for again.
-const LATE_START: Duration = Duration::from_secs(2);
+const LATE_START: Duration = Duration::from_secs(5);
 /// Exact seeks that take longer than this show the keyframe before first.
 const SLOW_SEEK: Duration = Duration::from_millis(150);
 
@@ -200,6 +196,17 @@ struct Backend {
     /// Frames are not to be shown yet: the file is still going to where it starts.
     held: Option<f64>,
     held_since: Instant,
+    /// Where the last seek went.
+    sought: f64,
+    /// Another sound track was chosen since the last seek got done. Media Foundation
+    /// then sets everything up anew, without a word about when it is ready, and a seek
+    /// or a step meanwhile is lost: it says "seeked" and is where it was.
+    switched: bool,
+    /// The keyframe on the way to an exact place, and when it was asked for, until its
+    /// picture is there.
+    passing: Option<Instant>,
+    /// Frames to save, once the seek under way is done.
+    captures: Vec<flume::Sender<Frame>>,
     /// When the frame on screen is due, in seconds.
     frame_time: Option<f64>,
     /// Where the last step back went, while nothing has moved since.
@@ -263,6 +270,10 @@ impl Backend {
                 start_at: None,
                 held: None,
                 held_since: Instant::now(),
+                sought: 0.0,
+                switched: false,
+                passing: None,
+                captures: Vec::new(),
                 frame_time: None,
                 stepped_to: None,
                 busy_until: Instant::now(),
@@ -378,7 +389,14 @@ impl Backend {
                     if !self.snapshot.paused {
                         let _ = self.engine.Pause();
                     }
-                    let _ = self.engine.FrameStep(true);
+                    match self.frame_time.filter(|_| self.switched) {
+                        Some(time) => {
+                            let frame = 1.0 / if self.snapshot.frame_rate > 0.0 { self.snapshot.frame_rate } else { 30.0 };
+                            self.refine = None;
+                            self.pending_seek = Some((time + frame + 0.001, false));
+                        }
+                        None => drop(self.engine.FrameStep(true)),
+                    }
                 }
                 Command::SetRate(rate) => {
                     let _ = self.engine.SetDefaultPlaybackRate(rate);
@@ -408,11 +426,7 @@ impl Backend {
                     }
                 }
                 Command::Release => self.release(),
-                Command::Capture(reply) if self.loaded => {
-                    if let Some(frame) = self.capture() {
-                        let _ = reply.send(frame);
-                    }
-                }
+                Command::Capture(reply) if self.loaded => self.captures.push(reply),
                 Command::SetAudioTrack(track) if self.loaded && track < self.sounds.len() => self.play_sound(track),
                 Command::SetSubtitleTrack(track) => self.subtitles.select(track, self.target()),
                 Command::AddSubtitles(file) => self.subtitles.add(file, self.target()),
@@ -431,6 +445,9 @@ impl Backend {
         self.exact_took = Duration::ZERO;
         self.start_at = None;
         self.held = None;
+        self.switched = false;
+        self.passing = None;
+        self.captures.clear();
         self.frame_time = None;
         self.stepped_to = None;
         self.sounds.clear();
@@ -499,15 +516,6 @@ impl Backend {
             }
         }
         unsafe {
-            let late = match event {
-                MF_MEDIA_ENGINE_EVENT_LOADEDDATA => variant("loadeddata"),
-                MF_MEDIA_ENGINE_EVENT_CANPLAY => variant("canplay"),
-                MF_MEDIA_ENGINE_EVENT_PLAYING => variant("playing"),
-                _ => false,
-            };
-            if late && self.snapshot.audio_track > 0 {
-                self.play_sound(0);
-            }
             match event {
                 MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA => {
                     self.loaded = true;
@@ -522,12 +530,12 @@ impl Backend {
                     // Of an MP4, Media Foundation picks the last sound track (it lists them
                     // last one first). Other players start with the first.
                     let extension = self.subtitles.video().extension().unwrap_or_default().to_ascii_lowercase();
-                    if self.snapshot.audio_track > 0 && ["mp4", "m4v", "m4a", "mov"].iter().any(|e| extension == *e)
-                        && (std::env::var_os("REEL_TRACE").is_none() || variant("metadata")) {
+                    if self.snapshot.audio_track > 0 && ["mp4", "m4v", "m4a", "mov"].iter().any(|e| extension == *e) {
                         self.play_sound(0);
                     }
                     if let Some(at) = self.start_at.take() {
                         let _ = self.engine.SetCurrentTimeEx(at, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL);
+                        self.sought = at;
                         self.held = Some(at);
                         self.held_since = Instant::now();
                     }
@@ -538,6 +546,11 @@ impl Backend {
                     self.snapshot.video_size = self.display_size().unwrap_or((0, 0));
                     self.snapshot.frame_rate = self.frame_rate().unwrap_or(self.snapshot.frame_rate);
                     self.redraw = true;
+                }
+                MF_MEDIA_ENGINE_EVENT_SEEKED if std::mem::take(&mut self.switched) && self.pending_seek.is_none() => {
+                    // Lost, or not: there is no telling, so once more.
+                    self.pending_seek = Some((self.refine.take().unwrap_or(self.sought), false));
+                    self.exact_since = None;
                 }
                 MF_MEDIA_ENGINE_EVENT_SEEKED => {
                     self.held = None;
@@ -608,6 +621,7 @@ impl Backend {
             let done = self.engine.ApplyStreamSelections();
             trace(format_args!("apply: {done:?}, seeking {}", self.engine.IsSeeking().as_bool()));
             if done.is_ok() {
+                self.switched = true;
                 self.snapshot.audio_track = track;
             }
         }
@@ -666,7 +680,10 @@ impl Backend {
             // While a seek is in flight, keep only the newest target: scrubbing never
             // builds up a backlog of seeks.
             if !self.engine.IsSeeking().as_bool() {
-                let next = self.pending_seek.take().or_else(|| self.refine.take().map(|to| (to, false)));
+                // From a keyframe on the way only once it was seen.
+                let passing = self.passing.is_some_and(|since| since.elapsed() < SLOW_SEEK);
+                let refine = if passing { None } else { self.refine.take().map(|to| (to, false)) };
+                let next = self.pending_seek.take().or(refine);
                 if let Some((to, fast)) = next {
                     let to = to.clamp(0.0, self.snapshot.duration.max(0.0));
                     // The approximate mode is only a wish, and one that Media Foundation
@@ -679,7 +696,9 @@ impl Backend {
                     };
                     let done = self.engine.SetCurrentTimeEx(to, mode);
                     trace(format_args!("seek to {to:.3}: {done:?}, seeking {}", self.engine.IsSeeking().as_bool()));
+                    self.sought = to;
                     self.exact_since = (!fast).then(Instant::now);
+                    self.passing = fast.then(Instant::now);
                     self.snapshot.ended = false;
                 }
             }
@@ -701,6 +720,7 @@ impl Backend {
                 }
                 if hr.0 == 0 {
                     self.has_frame = true;
+                    self.passing = None;
                     self.frame_time = Some(pts as f64 / 1e7);
                     // Frames from before the start are asked for all the same: the seek
                     // doesn't get done while the first one is waiting.
@@ -711,6 +731,14 @@ impl Backend {
                     if let Some(frame) = self.read_frame() {
                         self.shared.put_frame(frame);
                         new_frame = true;
+                    }
+                }
+            }
+            let there = self.pending_seek.is_none() && self.refine.is_none() && !self.engine.IsSeeking().as_bool();
+            if there && !self.captures.is_empty() {
+                for reply in std::mem::take(&mut self.captures) {
+                    if let Some(frame) = self.capture() {
+                        let _ = reply.send(frame);
                     }
                 }
             }

@@ -56,35 +56,14 @@ fn main() {
 /// TRACE: temporary.
 fn trace() {
     let dir = Dir::new("engine-trace");
-    let film = dir.mp4("film.mp4", &sample::full());
-    for variant in ["none", "metadata", "loadeddata", "canplay", "playing"] {
-        unsafe { std::env::set_var("REEL_TRACE", variant) };
-        println!("TRACE ===== {variant}");
+    let full = sample::full();
+    unsafe { std::env::set_var("REEL_TRACE", "1") };
+    for sounds in 0..3 {
+        println!("TRACE ===== {sounds} sound tracks");
+        let film = dir.mp4("film.mp4", &Spec { sounds: full.sounds[..sounds].to_vec(), ..sample::full() });
         let player = Player::new();
-        let step = |command: Command, seconds: f64| {
-            println!("TRACE ----- {command:?}");
-            player.engine.send(command);
-            let end = Instant::now() + Duration::from_secs_f64(seconds);
-            while Instant::now() < end {
-                player.turn();
-                if let Some(frame) = player.engine.take_frame() {
-                    player.engine.painted();
-                    println!("TRACE        shown {}", number(&frame));
-                }
-            }
-            let state = player.state();
-            println!("TRACE        position {:.3} paused {} sound {}", state.position, state.paused, state.audio_track);
-        };
-        step(Command::OpenAt(film.clone(), 3.0), 3.5);
-        step(Command::Pause, 0.5);
-        step(Command::Seek { to: 75.5 / 30.0, fast: false }, 1.0);
-        step(Command::SetAudioTrack(usize::from(variant != "none")), 0.0);
-        step(Command::Seek { to: 40.5 / 30.0, fast: false }, 3.0);
-        step(Command::Seek { to: 20.5 / 30.0, fast: false }, 1.0);
-        step(Command::SetAudioTrack(usize::from(variant == "none")), 3.0);
-        step(Command::FrameStep, 1.0);
-        step(Command::Play, 0.4);
-        step(Command::SetAudioTrack(usize::from(variant != "none")), 3.0);
+        player.engine.send(Command::Open(film));
+        player.watch(5.0);
     }
     unsafe { std::env::remove_var("REEL_TRACE") };
 }
@@ -247,6 +226,12 @@ fn seeks_to_the_frame() {
         send(Command::FrameBack);
         player.shows(before);
     }
+    // Several steps, the last ones past the end.
+    send(Command::Seek { to: middle(147), fast: false });
+    (0..5).for_each(|_| send(Command::FrameStep));
+    player.shows(149);
+    send(Command::Seek { to: middle(10), fast: false });
+    player.shows(10);
     // A fast seek may land on any keyframe near.
     send(Command::Seek { to: middle(100), fast: true });
     player.frame("a keyframe", |f| f.width as usize == WIDTH && [90, 120].contains(&number(f)));
@@ -369,6 +354,13 @@ fn switches_tracks() {
     // The picture is still there, without words drawn into it.
     send(Command::Seek { to: 75.5 / 30.0, fast: false });
     player.shows(75);
+    // And goes on from there with another sound.
+    send(Command::SetAudioTrack(0));
+    send(Command::FrameStep);
+    player.shows(76);
+    send(Command::SetAudioTrack(1));
+    send(Command::Seek { to: 40.5 / 30.0, fast: false });
+    player.shows(40);
 }
 
 /// What trimming needs: once the file is let go of it can be replaced, on Windows too.
@@ -401,7 +393,10 @@ fn releases_the_file() {
 fn rests_while_paused() {
     let dir = Dir::new("engine-rest");
     let player = Player::new();
-    player.open_paused(&dir.mp4("film.mp4", &sample::full()));
+    player.open(&dir.mp4("film.mp4", &sample::full()));
+    player.until("under way", |s| s.position > 0.1);
+    player.engine.send(Command::Pause);
+    player.until("paused", |s| s.paused);
     player.watch(1.5);
     let (frames, wakes) = player.watch(2.0);
     assert!(frames == 0 && wakes <= 1, "{frames} frames and {wakes} wake-ups in 2 s of nothing");
@@ -411,6 +406,7 @@ fn stops_for_a_hidden_window() {
     let dir = Dir::new("engine-hidden");
     let player = Player::new();
     player.open(&dir.mp4("film.mp4", &sample::full()));
+    player.until("under way", |s| s.position > 0.1);
     let end = Instant::now() + Duration::from_millis(1200);
     let mut seen = 0;
     while Instant::now() < end {

@@ -120,6 +120,9 @@ struct Backend {
     busy: bool,
     pending_seek: Option<Target>,
     pending_audio: Option<usize>,
+    pending_steps: u32,
+    /// What is in flight is a step, not a seek.
+    stepping: bool,
     /// A keyframe is being shown on the way to this moment.
     refine: Option<f64>,
     /// When the exact seek in flight began, and how long the last one took.
@@ -217,6 +220,8 @@ impl Backend {
             busy: false,
             pending_seek: None,
             pending_audio: None,
+            pending_steps: 0,
+            stepping: false,
             refine: None,
             exact_since: None,
             exact_took: Duration::ZERO,
@@ -262,6 +267,7 @@ impl Backend {
                     self.snapshot.ended = false;
                     self.seek_now(0.0, false);
                 }
+                self.pending_steps = 0;
                 let _ = self.playbin.set_state(gst::State::Playing);
                 self.snapshot.paused = false;
             }
@@ -270,7 +276,7 @@ impl Backend {
             Command::SeekBy(delta) if self.loaded => self.seek(self.target() + delta, false),
             Command::FrameStep if self.loaded => {
                 self.pause();
-                self.playbin.send_event(gst::event::Step::new(gst::format::Buffers::ONE, 1.0, true, false));
+                self.pending_steps += 1;
             }
             Command::FrameBack if self.loaded => {
                 self.pause();
@@ -283,7 +289,7 @@ impl Backend {
                     self.target() - frame
                 };
                 // Straight there: a keyframe from seconds ago in between would flicker.
-                self.refine = None;
+                (self.refine, self.pending_steps) = (None, 0);
                 self.pending_seek = Some(Target { to, fast: false });
             }
             Command::SetRate(rate) => {
@@ -338,6 +344,7 @@ impl Backend {
         self.busy = false;
         self.pending_seek = None;
         self.pending_audio = None;
+        (self.pending_steps, self.stepping) = (0, false);
         self.refine = None;
         self.exact_since = None;
         self.exact_took = Duration::ZERO;
@@ -390,7 +397,7 @@ impl Backend {
             use gst::MessageView;
             match msg.view() {
                 MessageView::AsyncDone(_) => {
-                    self.busy = false;
+                    (self.busy, self.stepping) = (false, false);
                     if let Some(since) = self.exact_since.take() {
                         self.exact_took = since.elapsed();
                     }
@@ -400,6 +407,10 @@ impl Backend {
                 }
                 MessageView::Eos(_) => {
                     self.snapshot.ended = true;
+                    if std::mem::take(&mut self.stepping) {
+                        // Past the last frame.
+                        (self.busy, self.pending_steps) = (false, 0);
+                    }
                     let _ = self.playbin.set_state(gst::State::Paused);
                     self.snapshot.paused = true;
                 }
@@ -524,6 +535,7 @@ impl Backend {
     fn seek(&mut self, to: f64, fast: bool) {
         let hurry = !fast && self.snapshot.has_video && self.exact_took > SLOW_SEEK;
         self.refine = hurry.then_some(to);
+        self.pending_steps = 0;
         self.pending_seek = Some(Target { to, fast: fast || hurry });
     }
 
@@ -601,6 +613,11 @@ impl Backend {
                 self.seek_now(to, fast);
             } else if let Some(to) = self.refine.take() {
                 self.seek_now(to, false);
+            } else if self.pending_steps > 0 {
+                // One at a time too: a step during a seek would be taken before it.
+                self.pending_steps -= 1;
+                self.stepping = self.playbin.send_event(gst::event::Step::new(gst::format::Buffers::ONE, 1.0, true, false));
+                self.busy = self.stepping;
             }
         }
         if let Some(duration) = self.duration() {
