@@ -123,6 +123,12 @@ fn free(disk: &impl Disk, path: &Path) -> bool {
     false
 }
 
+/// Whether `path` is an existing file the save dialog didn't ask about: that
+/// only knows the name it was `given`, before Reel completed it.
+pub fn unasked(given: &Path, path: &Path) -> bool {
+    given != path && path.exists()
+}
+
 /// A path's file name, to show.
 pub fn name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
@@ -380,6 +386,16 @@ mod tests {
         let disk = Faulty { blocked: vec![s.target.clone()], ..Default::default() };
         assert!(matches!(swap_for_good(&disk, &s), End::Beside(at, _) if at == s.beside));
         assert_eq!((read(&s.original), read(&s.beside)), ("original".into(), "trimmed".into()));
+    }
+
+    #[test]
+    fn asks_only_about_what_the_save_dialog_did_not() {
+        let folder = Folder::new("unasked");
+        let (typed, completed) = (folder.0.join("clip"), folder.0.join("clip.mp4"));
+        assert!(!unasked(&typed, &completed), "nothing there");
+        std::fs::write(&completed, "old").unwrap();
+        assert!(unasked(&typed, &completed));
+        assert!(!unasked(&completed, &completed), "the dialog asked about this one");
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::frame::{Picture, frame_path, with_png_extension};
 use crate::keys;
 use crate::memory::{Memory, Sound};
 use crate::prefs::Playback;
-use crate::replace::name;
+use crate::replace::{name, unasked};
 use crate::theme;
 use crate::times::{at_most, format_exact, format_time};
 
@@ -105,6 +105,8 @@ pub struct Player {
     /// The open file.
     pub(crate) source: Option<PathBuf>,
     pub(crate) snap: Snapshot,
+    /// How many files the engine was told to open; see [`Snapshot::opened`].
+    opens: u32,
     pub(crate) image: Option<Arc<RenderImage>>,
     /// Whether a render has drawn `image` since it came in.
     pub(crate) image_painted: bool,
@@ -245,6 +247,7 @@ impl Player {
             window_title: SharedString::default(),
             source: None,
             snap: Snapshot::default(),
+            opens: 0,
             image: None,
             image_painted: false,
             retired: Vec::new(),
@@ -311,6 +314,10 @@ impl Player {
     fn pull(&mut self, cx: &mut Context<Self>) {
         let snap = self.engine.shared.state.lock().unwrap().clone();
         let frame = self.engine.take_frame();
+        if snap.opened < self.opens {
+            // Still about the file before.
+            return;
+        }
         if let Some(frame) = frame {
             if let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.data) {
                 let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
@@ -425,8 +432,9 @@ impl Player {
         cx.notify();
         if self.swapping.as_ref() == Some(&path) {
             // Its trimmed copy is moving in: that opens once it is there (see `trim_ended`).
-            return;
+            return self.engine.send(Command::Release);
         }
+        self.opens += 1;
         self.engine.send(Command::SetRotation(0));
         self.engine.send(Command::SetCrop(None));
         self.engine.send(Command::SetRate(self.rate));
@@ -896,7 +904,7 @@ impl Player {
             let Ok(Ok(Some(given))) = prompt.await else { return };
             let path = with_png_extension(given.clone());
             this.update(cx, |player, cx| {
-                if path != given && path.exists() {
+                if unasked(&given, &path) {
                     // The dialog asked about the name it was given, not this one.
                     return player.ask_overwrite(Unsaved::Frame { path, picture }, cx);
                 }

@@ -10,7 +10,7 @@ use super::Player;
 use crate::clip::{self, Mode, Plan};
 use crate::engine::Command;
 use crate::frame;
-use crate::replace::{self, BIN, End, Files, Swap, name};
+use crate::replace::{self, BIN, End, Files, Swap, name, unasked};
 
 /// The marked part of the file, in seconds.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -258,7 +258,7 @@ impl Player {
             let Ok(Ok(Some(path))) = answer.await else { return };
             request.dest = clip::with_clip_extension(path.clone(), &request.source, has_video, request.mode);
             this.update(cx, |player, cx| {
-                if request.dest != path && request.dest.exists() {
+                if unasked(&path, &request.dest) {
                     // The dialog asked about the name it was given, not this one.
                     return player.ask_overwrite(Unsaved::Clip(request), cx);
                 }
