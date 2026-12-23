@@ -735,7 +735,12 @@ mod tests {
         assert!(ready.open().is_ok(), "it is still wanted");
         let left = ready.folder.clone();
         drop(ready);
-        clear_downloads(&APP, &root).unwrap();
+        // A program that another test starts has a copy of the lock until it runs.
+        let soon = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while left.exists() && std::time::Instant::now() < soon {
+            clear_downloads(&APP, &root).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(!left.exists(), "nobody wants it any more");
     }
 
