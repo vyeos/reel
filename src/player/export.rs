@@ -383,10 +383,9 @@ impl Player {
         let (note, show) = match end {
             End::Done => (ClipNote::Trimmed, swap.target.clone()),
             End::NoBin(why) => {
-                let detail = vec![
-                    format!("The original can't go to the {BIN} ({}).", why.trim_end_matches('.')).into(),
-                    "Deleting it can't be undone.".into(),
-                ];
+eprintln!("reel: {} can't go to the {BIN}: {why}", swap.original.display());
+                let detail =
+                    vec![format!("It can't go to the {BIN} from this folder. Deleting it can't be undone.").into()];
                 let headline = format!("Keep the original {}?", name(&swap.original)).into();
                 return self.ask(Ask { headline, detail, question: Question::NoBin(swap) }, cx);
             }

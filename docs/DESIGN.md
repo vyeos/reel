@@ -243,6 +243,13 @@ islands or on two bars. One bar in a window never does.
 - Moving the pointer brings them back, and so does any key whose effect they
   show.
 
+**Right click** on the picture opens a menu with what the controls do, for when
+they are hidden, and with Load subtitles… and Show in folder.
+
+**Windows.** A file opened from elsewhere while Reel runs plays in the window in
+front: two videos at once would talk over each other. Starting Reel by itself
+opens another window, for who wants two side by side.
+
 **Don't say it twice.** Volume, mute, speed, seeking and clip marks show on the
 controls, so they get no message over the picture: the controls come up
 instead. Messages are for what the controls don't show (the rotation, a saved

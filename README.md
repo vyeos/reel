@@ -13,13 +13,13 @@ A minimal, fast video player for the desktop, written in Rust with
 
 | Feature | Details |
 | --- | --- |
-| Open | File picker, drag and drop, `reel clip.mp4`, Open with |
+| Open | File picker, drag and drop, `reel clip.mp4`, Open with. A file opened while Reel runs plays in the window in front; start Reel again for a second window |
 | Playback | Play/pause, seek by a step you pick in Settings (5, 10, 15 or 30 s), frame step, scrubbing with the time under the pointer. Times read to the frame (`m:ss:ff`) while paused or marking a clip |
 | Resume | Files of 5 minutes and up go on where you stopped, with **Start over** one click (`Home`) away. Can be turned off in Settings. The volume is remembered too |
 | Folder | Next and previous file in the folder (`N` / `P`) |
 | Subtitles and sound | Choose among the file's sound tracks and subtitles, or load an `.srt`: drop it on the window, pick it, or name it like the video. `S` steps through the subtitles |
 | Speed | 0.25× to 3× |
-| View | Controls that get out of the way while a video plays, full screen (`F` or `F11`; `Esc` leaves it), rotate in 90° steps |
+| View | Controls that get out of the way while a video plays, full screen (`F` or `F11`; `Esc` leaves it), a right-click menu, rotate in 90° steps |
 | Crop | Drag a frame on the picture or pick an aspect ratio (`Shift C`), then Apply. Kept in saved clips, trims and frames |
 | Frames | Save the frame on screen as a PNG (`Shift S`, or the camera button), turned and cropped as shown, at the video's own size |
 | Audio | Volume (shown as a number beside its slider), mute, mouse-wheel volume |

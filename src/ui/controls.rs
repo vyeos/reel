@@ -292,6 +292,7 @@ impl Player {
                     .on_click(cx.listener(|this, _, _, cx| this.set_subtitle_track(None, cx))),
             )
             .children(subtitles)
+            .child(menu_separator())
             .child(
                 menu_row("subtitles-load", "Load subtitles…", Some(false), true, None)
                     .on_click(cx.listener(|this, _, _, cx| this.prompt_subtitles(cx))),
