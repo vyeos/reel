@@ -253,6 +253,8 @@ impl Backend {
         let off = unsafe { item.currentTime().seconds() } - self.frame_time;
         if still && (self.stepping || off.abs() < 0.1 * frame) {
             self.stepping = true;
+            // The output may keep quiet about it, right after a change of sound track.
+            self.owed_since = Some(Instant::now());
             unsafe { item.stepByCount(frames) };
             return;
         }
@@ -386,7 +388,11 @@ impl Backend {
                 let owes = self.owed_since.is_some() && !seeking;
                 if output.hasNewPixelBufferForItemTime(now) || owes {
                     let mut due = now;
-                    if let Some(buffer) = output.copyPixelBufferForItemTime_itemTimeForDisplay(now, &mut due) {
+                    let buffer = output.copyPixelBufferForItemTime_itemTimeForDisplay(now, &mut due);
+                    // Asked for a step that isn't done, it may give the frame from before.
+                    let frame = 1.0 / if self.snapshot.frame_rate > 0.0 { self.snapshot.frame_rate } else { 30.0 };
+                    let old = self.stepping && (due.seconds() - self.frame_time).abs() < 0.25 * frame;
+                    if let Some(buffer) = buffer.filter(|_| !old) {
                         self.last_buffer = Some(buffer);
                         if due.seconds().is_finite() {
                             self.frame_time = due.seconds();
@@ -506,6 +512,7 @@ impl Backend {
         }
         let next = self.pending_seek.take().or_else(|| self.refine.take().map(|to| (to, false)));
         let Some((to, fast)) = next else { return };
+        self.stepping = false;
         self.exact_since = (!fast).then(Instant::now);
         let to = to.clamp(0.0, self.snapshot.duration.max(0.0));
         self.snapshot.ended = false;

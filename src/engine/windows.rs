@@ -43,6 +43,10 @@ const NO_SOUND_DEVICE: &str = "This computer has nothing to play sound on. Conne
 const SETTLE: Duration = Duration::from_millis(600);
 /// How long the seek to where a file starts may take before it is asked for again.
 const LATE_START: Duration = Duration::from_secs(5);
+/// How long after a seek its picture may take, while the sound is being changed.
+const LATE_PICTURE: Duration = Duration::from_millis(120);
+/// How often a seek that comes to nothing is made again.
+const ENOUGH: u32 = 8;
 /// Exact seeks that take longer than this show the keyframe before first.
 const SLOW_SEEK: Duration = Duration::from_millis(150);
 
@@ -194,6 +198,10 @@ struct Backend {
     /// anew, without a word about when it is ready, and a seek meanwhile is lost: it
     /// says "seeked" and is where it was (see [`Backend::lost`]).
     switched: Option<Instant>,
+    /// The picture of where the last seek went is there. It may never come, even when
+    /// the engine says it went there.
+    pictured: bool,
+    seeked_at: Instant,
     /// How often a lost seek was made again.
     repeats: u32,
     /// No seek has got anywhere since then, and until one has, steps do nothing.
@@ -273,6 +281,8 @@ impl Backend {
                 held_since: Instant::now(),
                 sought: None,
                 switched: None,
+                pictured: false,
+                seeked_at: Instant::now(),
                 repeats: 0,
                 unsteady: false,
                 under_way: None,
@@ -354,18 +364,24 @@ impl Backend {
 
     /// Whether the last seek came to nothing, going by where the engine is.
     fn lost(&self) -> bool {
-        const ENOUGH: u32 = 8;
-        let Some(to) = self.sought.filter(|_| self.settling() && self.repeats < ENOUGH) else { return false };
+        let Some(to) = self.sought.filter(|_| self.settling()) else { return false };
         let off = unsafe { self.engine.GetCurrentTime() } - to;
         // Playing, it has gone on a little.
         if unsafe { self.engine.IsPaused().as_bool() } { off.abs() > 0.001 } else { !(-0.1..0.5).contains(&off) }
     }
 
+    /// Whether the picture of the last seek may still have to be asked for again.
+    fn unseen(&self) -> bool {
+        let waits = self.snapshot.has_video && self.sought.is_some() && !self.pictured;
+        waits && self.settling() && self.repeats < ENOUGH && unsafe { self.engine.IsPaused().as_bool() }
+    }
+
     /// Makes the last seek again, unless there is a newer one.
     fn seek_again(&mut self) {
-        if self.pending_seek.is_none() {
+        if self.pending_seek.is_none() && self.repeats < ENOUGH {
             self.repeats += 1;
-            self.pending_seek = self.refine.take().or(self.sought).map(|to| (to, false));
+            // A hair further, or the engine might find that it is there already.
+            self.pending_seek = self.refine.take().or(self.sought.map(|to| to + 0.0005)).map(|to| (to, false));
         }
     }
 
@@ -584,6 +600,7 @@ impl Backend {
                     self.held = None;
                     self.under_way = None;
                     self.unsteady = false;
+                    self.seeked_at = Instant::now();
                     if !self.engine.IsPaused().as_bool() {
                         self.sought = None;
                     }
@@ -714,7 +731,8 @@ impl Backend {
             if !self.moving() {
                 // Also without having said anything: a set-up that ends goes back to
                 // where it began.
-                if self.engine.IsPaused().as_bool() && self.lost() {
+                let late = self.unseen() && self.seeked_at.elapsed() > LATE_PICTURE;
+                if self.engine.IsPaused().as_bool() && (self.lost() || late) {
                     self.seek_again();
                 }
                 if let Some(track) = self.pending_audio.take() {
@@ -735,12 +753,14 @@ impl Backend {
                         None => (to, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL),
                     };
                     let _ = self.engine.SetCurrentTimeEx(to, mode);
+                    self.pictured = false;
+                    self.seeked_at = Instant::now();
                     self.sought = Some(to).filter(|_| mode == MF_MEDIA_ENGINE_SEEK_MODE_NORMAL);
                     self.under_way = Some(Instant::now());
                     self.exact_since = (!fast).then(Instant::now);
                     self.passing = fast.then(Instant::now);
                     self.snapshot.ended = false;
-                } else if self.pending_steps > 0 && self.refine.is_none() {
+                } else if self.pending_steps > 0 && self.refine.is_none() && !self.unseen() {
                     self.pending_steps -= 1;
                     match self.frame_time.filter(|_| self.unsteady || self.settling()) {
                         Some(time) => {
@@ -771,6 +791,7 @@ impl Backend {
                     self.has_frame = true;
                     self.passing = None;
                     self.frame_time = Some(pts as f64 / 1e7);
+                    self.pictured |= self.sought.is_none_or(|to| (pts as f64 / 1e7 - to).abs() < 0.002);
                     // Frames from before the start are asked for all the same: the seek
                     // doesn't get done while the first one is waiting.
                     self.held = self.held.filter(|at| pts as f64 / 1e7 < at - 0.5);
@@ -783,7 +804,8 @@ impl Backend {
                     }
                 }
             }
-            let there = self.pending_seek.is_none() && self.refine.is_none() && self.pending_steps == 0 && !self.moving();
+            let there = self.pending_seek.is_none() && self.refine.is_none() && self.pending_steps == 0;
+            let there = there && !self.moving() && !self.unseen();
             if there && !self.captures.is_empty() {
                 for reply in std::mem::take(&mut self.captures) {
                     if let Some(frame) = self.capture() {
