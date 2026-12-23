@@ -544,7 +544,10 @@ unsafe fn write_video(
 ) -> windows::core::Result<i64> {
     unsafe {
         let duration = sample.GetSampleDuration().ok().filter(|&d| d > 0).unwrap_or(frame_duration);
-        if time + duration <= start {
+        // Times drift by a few units over a file (an MKV counts frames of 33.3333 ms), and
+        // a sliver of a frame isn't one.
+        let sliver = duration / 8;
+        if time + duration <= start + sliver || time >= end - sliver {
             return Ok(0);
         }
         let from = time.max(start);
@@ -702,4 +705,39 @@ unsafe fn info_size(format: &IMFMediaType) -> Option<(u32, u32)> {
     let bytes = unsafe { std::slice::from_raw_parts_mut((&raw mut area).cast::<u8>(), size_of::<MFVideoArea>()) };
     unsafe { format.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, bytes, None).ok()? };
     Some((area.Area.cx as u32, area.Area.cy as u32))
+}
+
+#[cfg(test)]
+pub(super) fn diag(path: &Path) {
+    let done = with_media_foundation(|| unsafe {
+        for alone in [true, false] {
+            for index in 0..5 {
+                let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)?;
+                let Ok(native) = reader.GetNativeMediaType(index, 0) else { break };
+                let selected = reader.GetStreamSelection(index).map(|b| b.as_bool());
+                let language = reader.GetPresentationAttribute(index, &MF_SD_LANGUAGE).map(|v| v.to_string());
+                if alone {
+                    reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+                } else {
+                    reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, true)?;
+                }
+                reader.SetStreamSelection(index, true)?;
+                let mut sizes = Vec::new();
+                for _ in 0..12 {
+                    let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
+                    reader.ReadSample(index, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))?;
+                    sizes.push((time / 10_000, sample.and_then(|s: IMFSample| s.GetTotalLength().ok())));
+                }
+                println!(
+                    "DIAG {:?} alone {alone} stream {index} {selected:?} {language:?} video {} {sizes:?}",
+                    path.file_name(),
+                    native.GetMajorType()? == MFMediaType_Video
+                );
+            }
+        }
+        Ok(())
+    });
+    if let Err(err) = done {
+        println!("DIAG failed {err:?}");
+    }
 }

@@ -23,6 +23,7 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIOutput};
+use windows::Win32::Media::Audio::waveOutGetNumDevs;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Variant::{VT_CLSID, VT_UI8};
@@ -34,8 +35,9 @@ use super::{
     publish_error,
 };
 use crate::crop::Region;
-use crate::media::order;
+use crate::media::{self, Kind, order};
 
+const NO_SOUND_DEVICE: &str = "This computer has nothing to play sound on. Connect speakers or headphones and open the file again.";
 /// How long after a command or a seek its picture is looked for at every vblank.
 const SETTLE: Duration = Duration::from_millis(600);
 /// How long the seek to where a file starts may take before it is asked for again.
@@ -524,6 +526,10 @@ impl Backend {
     fn describe_error(&self) -> String {
         let code = unsafe { self.engine.GetError().map(|e| e.GetErrorCode()).unwrap_or(0) };
         match MF_MEDIA_ENGINE_ERR(code as i32) {
+            // What the engine says about sound alone when there is nothing to play it on.
+            MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED if unsafe { waveOutGetNumDevs() } == 0 && !self.pictured() => {
+                NO_SOUND_DEVICE.into()
+            }
             MF_MEDIA_ENGINE_ERR_SRC_NOT_SUPPORTED => {
                 "This format or codec isn't supported. HEVC, AV1 and VP9 need the matching video extension from the Microsoft Store.".into()
             }
@@ -532,6 +538,12 @@ impl Backend {
             MF_MEDIA_ENGINE_ERR_ENCRYPTED => "This file is DRM protected.".into(),
             _ => "Playback failed for an unknown reason.".into(),
         }
+    }
+
+    /// Whether the file has a picture, as far as can be told without playing it.
+    fn pictured(&self) -> bool {
+        let info = media::open(self.subtitles.video());
+        !info.is_ok_and(|movie| movie.is_some_and(|movie| movie.info().count(Kind::Video) == 0))
     }
 
     fn display_size(&self) -> Option<(u32, u32)> {
@@ -563,12 +575,6 @@ impl Backend {
             let mut sounds: Vec<u32> = (0..self.engine.GetNumberOfStreams().unwrap_or(0)).filter(is_sound).collect();
             if sounds.len() > 1 {
                 order::sort_streams(&mut sounds, &order::track_ids_of(self.subtitles.video()), |&s| s);
-            }
-            for &s in &sounds {
-                for key in [MF_SD_LANGUAGE, MF_SD_STREAM_NAME] {
-                    let value = self.engine.GetStreamAttribute(s, &key).map(|v| v.to_string());
-                    println!("DIAG engine stream {s}: {value:?}");
-                }
             }
             sounds
         }

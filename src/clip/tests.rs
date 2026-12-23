@@ -236,6 +236,17 @@ fn fast_clip_of_an_mp4() {
     assert_eq!(numbers(&seen), (30..105).collect::<Vec<_>>());
     let beeps = beeps(&seen.sounds[0]);
     let samples = seen.sounds[0].1.len();
+    #[cfg(windows)]
+    {
+        let request = self::request(&dir.0.join("source.mp4"), &dir.0.join("exact.mp4"), 1.5, 3.5);
+        export(&request);
+        let mkv = dir.mkv("source.mkv", &sample::full());
+        println!("DIAG beeps {:?}", sample::packets(sample::BEEPS).iter().map(|p| p.len()).take(12).collect::<Vec<_>>());
+        println!("DIAG tone {:?}", sample::packets(sample::TONE).iter().map(|p| p.len()).take(12).collect::<Vec<_>>());
+        for file in [&request.source, &dest, &request.dest, &mkv] {
+            system::diag(file);
+        }
+    }
     let loud = |sound: &(u32, Vec<i16>)| -> Vec<(f64, u16)> {
         sound.1.chunks(4800).enumerate().map(|(n, w)| (n as f64 / 10.0, w.iter().map(|s| s.unsigned_abs()).max().unwrap())).collect()
     };

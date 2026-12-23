@@ -130,6 +130,19 @@ impl Player {
         self.until("ready", |s| s.opened == opened && s.status == Status::Ready)
     }
 
+    /// Waits for the file that was opened last to be ready, or not to be.
+    fn settled(&self) -> Snapshot {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.turn();
+            let state = self.state();
+            if state.opened > 0 && matches!(state.status, Status::Ready | Status::Error(_)) {
+                return state;
+            }
+            assert!(Instant::now() < deadline, "neither opened nor refused. {state:?}");
+        }
+    }
+
     fn open_paused(&self, path: &Path) -> Snapshot {
         let state = self.open(path);
         self.engine.send(Command::Pause);
@@ -385,6 +398,17 @@ fn plays_sound_alone() {
     let player = Player::new();
     player.engine.send(Command::SetRate(2.0));
     let song = dir.mp4("song.m4a", &Spec { sound_only: true, ..sample::full() });
+    if cfg!(windows) {
+        // The build machines have no sound output, and Windows plays sound alone only on
+        // one. Then all there is to check is that Reel says so.
+        player.engine.send(Command::Open(song.clone()));
+        let state = player.settled();
+        if let Status::Error(message) = state.status {
+            assert!(message.contains("nothing to play sound on"), "{message}");
+            println!("::warning::NOT TESTED: this machine has no sound output, so sound alone and its speed weren't played.");
+            return;
+        }
+    }
     let state = player.open(&song);
     assert!(!state.has_video && state.has_audio, "{state:?}");
     let from = player.until("under way", |s| s.position > 0.2).position;
