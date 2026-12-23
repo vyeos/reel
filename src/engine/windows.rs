@@ -203,6 +203,8 @@ struct Backend {
     /// The picture of where the last seek went is there. It may never come, even when
     /// the engine says it went there.
     pictured: bool,
+    /// The same, and the seek may still be under way.
+    arrived: bool,
     seeked_at: Instant,
     /// On the way to this place by way of another one, which isn't shown: once a picture
     /// was missed, asking for the same frame again does nothing.
@@ -288,6 +290,7 @@ impl Backend {
                 sought: None,
                 switched: None,
                 pictured: false,
+                arrived: false,
                 seeked_at: Instant::now(),
                 detour: None,
                 hide: false,
@@ -526,6 +529,7 @@ impl Backend {
         self.start_at = None;
         self.held = None;
         self.sought = None;
+        self.arrived = false;
         self.detour = None;
         self.hide = false;
         self.switched = None;
@@ -702,6 +706,12 @@ impl Backend {
     }
 
     unsafe fn play_sound(&mut self, track: usize) {
+        // The last seek is over, or to be made again: the frame that is there already
+        // must not pass for the first one after the change.
+        if self.pending_seek.is_none() && (self.lost() || self.unseen()) {
+            self.pending_seek = self.detour.take().or(self.sought).map(|to| (to, false));
+        }
+        (self.sought, self.arrived) = (None, false);
         unsafe {
             for (n, &stream) in self.sounds.iter().enumerate() {
                 let _ = self.engine.SetStreamSelection(stream, n == track);
@@ -788,7 +798,7 @@ impl Backend {
                         None => (to, MF_MEDIA_ENGINE_SEEK_MODE_NORMAL),
                     };
                     let _ = self.engine.SetCurrentTimeEx(to, mode);
-                    self.pictured = false;
+                    (self.pictured, self.arrived) = (false, false);
                     self.seeked_at = Instant::now();
                     self.sought = Some(to).filter(|_| mode == MF_MEDIA_ENGINE_SEEK_MODE_NORMAL);
                     self.under_way = Some(Instant::now());
@@ -838,8 +848,7 @@ impl Backend {
                         if paused { off.abs() < 0.002 } else { (-0.1..0.5).contains(&off) }
                     });
                     if here && self.detour.is_none() {
-                        (self.switched, self.unsteady, self.hide) = (None, false, false);
-                        self.sought = self.sought.filter(|_| paused);
+                        (self.arrived, self.hide) = (true, false);
                     }
                     self.pictured |= here || !self.settling() && !self.hide;
                     // Frames from before the start are asked for all the same: the seek
@@ -853,6 +862,11 @@ impl Backend {
                         new_frame = true;
                     }
                 }
+            }
+            // The picture can be there before the seek is done, and before the sound is.
+            if self.arrived && !self.moving() {
+                (self.arrived, self.switched, self.unsteady) = (false, None, false);
+                self.sought = self.sought.filter(|_| self.engine.IsPaused().as_bool());
             }
             let there = self.pending_seek.is_none() && self.refine.is_none() && self.pending_steps == 0;
             let there = there && !self.moving() && !self.unseen();

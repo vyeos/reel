@@ -377,6 +377,9 @@ fn seeks_while_switching() {
         player.wait(wait);
         send(Command::SetAudioTrack(0));
         player.shows(first);
+        // Together: the step must not take the frame from before for its own.
+        send(Command::SetAudioTrack(1));
+        send(Command::SetAudioTrack(0));
         send(Command::FrameStep);
         player.shows(first + 1);
         send(Command::SetAudioTrack(1));
