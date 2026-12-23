@@ -8,20 +8,24 @@
 //! the sample.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::Ordering;
 
 use windows::Win32::Foundation::E_ACCESSDENIED;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
-use windows::Win32::System::Variant::VT_I8;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+use windows::Win32::System::Variant::{VT_I8, VT_UI8};
 use windows::core::{GUID, HSTRING};
 
-use super::{Error, Request};
+use super::{Error, Request, Watch, Written, video_rate};
 use crate::crop::Region;
+use crate::media::{self, Info, Kind};
 
 /// Media Foundation time unit: 100 ns.
 const HNS: f64 = 10_000_000.0;
+
+/// Samples of silence Windows' AAC encoder puts first, which its MP4 files don't mention.
+const AAC_WARMUP: u32 = 1024;
 
 impl From<windows::core::Error> for Error {
     fn from(err: windows::core::Error) -> Self {
@@ -48,25 +52,17 @@ fn describe(err: &windows::core::Error) -> String {
     }
 }
 
-pub(super) fn export(request: &Request, dest: &Path, progress: &AtomicU32, cancel: &AtomicBool) -> Result<(), Error> {
+/// Runs `work` with COM and Media Foundation up on this thread.
+fn with_media_foundation<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     unsafe {
         let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let result = match MFStartup(MF_VERSION, MFSTARTUP_FULL) {
             Ok(()) => {
-                // The software encoder comes first: fed from system memory it beats the
-                // hardware ones (which pay for an upload per frame and a slow start), and
-                // it behaves the same on every PC. Hardware is the fallback for what it
-                // can't take, such as pictures larger than 4K.
-                let mut result = transcode(request, dest, false, progress, cancel);
-                if matches!(result, Err(Error::Failed(_))) && !cancel.load(Ordering::Relaxed) {
-                    let _ = std::fs::remove_file(dest);
-                    progress.store(0, Ordering::Relaxed);
-                    result = transcode(request, dest, true, progress, cancel);
-                }
+                let result = work();
                 let _ = MFShutdown();
                 result
             }
-            Err(err) => Err(Error::Failed(format!("Media Foundation is unavailable ({err}).",))),
+            Err(err) => Err(Error::Failed(format!("Media Foundation is unavailable ({err})."))),
         };
         if com {
             CoUninitialize();
@@ -75,15 +71,93 @@ pub(super) fn export(request: &Request, dest: &Path, progress: &AtomicU32, cance
     }
 }
 
+/// What this PC lacks to make a clip of a file with `info`: the N editions of Windows
+/// come without encoders.
+pub(super) fn missing(info: &Info) -> Option<String> {
+    let has = |category, major, subtype| unsafe {
+        let wanted = MFT_REGISTER_TYPE_INFO { guidMajorType: major, guidSubtype: subtype };
+        let (mut found, mut count) = (std::ptr::null_mut(), 0);
+        let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_HARDWARE;
+        let listed = MFTEnumEx(category, flags, None, Some(&wanted), &mut found, &mut count);
+        if !found.is_null() {
+            for n in 0..count as usize {
+                drop(std::ptr::read(found.add(n)));
+            }
+            CoTaskMemFree(Some(found as *const _));
+        }
+        listed.is_ok() && count > 0
+    };
+    let result = with_media_foundation(|| {
+        let video = info.count(Kind::Video) > 0;
+        let audio = info.count(Kind::Audio) > 0;
+        Ok((!video || has(MFT_CATEGORY_VIDEO_ENCODER, MFMediaType_Video, MFVideoFormat_H264))
+            && (!audio || has(MFT_CATEGORY_AUDIO_ENCODER, MFMediaType_Audio, MFAudioFormat_AAC)))
+    });
+    match result {
+        Ok(true) => None,
+        _ => Some(
+            "This PC has no H.264 and AAC encoders. Install the Media Feature Pack: Settings > System > Optional features."
+                .into(),
+        ),
+    }
+}
+
+/// The tracks of a file in a container Reel doesn't read itself.
+pub(super) fn inspect(path: &Path) -> Result<Info, Error> {
+    with_media_foundation(|| unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)?;
+        let mut tracks = Vec::new();
+        for index in 0.. {
+            let Ok(native) = reader.GetNativeMediaType(index, 0) else { break };
+            let kind = match native.GetMajorType()? {
+                major if major == MFMediaType_Video => Kind::Video,
+                major if major == MFMediaType_Audio => Kind::Audio,
+                _ => continue,
+            };
+            tracks.push(media::Track { kind, name: None, language: None, text: None, channels: 0, hdr: false, turn: 0 });
+        }
+        let duration = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION);
+        let duration = duration.ok().filter(|v| v.Anonymous.Anonymous.vt == VT_UI8);
+        let duration = duration.map_or(0.0, |v| v.Anonymous.Anonymous.Anonymous.uhVal as f64 / HNS);
+        Ok(Info { duration, tracks, chapters: false, attachments: false })
+    })
+}
+
+pub(super) fn export(request: &Request, dest: &Path, rate: Option<f64>, watch: &Watch) -> Result<Written, Error> {
+    with_media_foundation(|| unsafe {
+        // The software encoder comes first: fed from system memory it beats the
+        // hardware ones (which pay for an upload per frame and a slow start), and
+        // it behaves the same on every PC. Hardware is the fallback for what it
+        // can't take, such as pictures larger than 4K.
+        let mut result = transcode(request, dest, rate, false, watch);
+        if matches!(result, Err(Error::Failed(_))) && !watch.cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(dest);
+            watch.progress.store(0, Ordering::Relaxed);
+            result = transcode(request, dest, rate, true, watch);
+        }
+        result
+    })
+}
+
 struct Track {
     /// Stream index in the source.
     source: u32,
     /// Stream index in the writer.
     sink: u32,
     done: bool,
+    /// How far into the clip it is written, in 100 ns units.
+    until: i64,
+    /// Layout of the decoded sound; `None` for the picture.
+    pcm: Option<Pcm>,
 }
 
-unsafe fn transcode(request: &Request, dest: &Path, hardware: bool, progress: &AtomicU32, cancel: &AtomicBool) -> Result<(), Error> {
+unsafe fn transcode(
+    request: &Request,
+    dest: &Path,
+    rate: Option<f64>,
+    hardware: bool,
+    watch: &Watch,
+) -> Result<Written, Error> {
     let start = (request.start * HNS).round() as i64;
     let end = (request.end * HNS).round() as i64;
 
@@ -95,18 +169,18 @@ unsafe fn transcode(request: &Request, dest: &Path, hardware: bool, progress: &A
         attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(request.source.as_os_str()), &attributes)?;
 
-        // The first picture and the first sound track; everything else is left out.
+        // The first picture and all the sound; everything else is left out.
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
-        let (mut video, mut audio) = (None, None);
+        let (mut video, mut sounds) = (None, Vec::new());
         for index in 0.. {
             let Ok(native) = reader.GetNativeMediaType(index, 0) else { break };
             match native.GetMajorType()? {
                 major if major == MFMediaType_Video && video.is_none() => video = Some((index, native)),
-                major if major == MFMediaType_Audio && audio.is_none() => audio = Some((index, native)),
+                major if major == MFMediaType_Audio => sounds.push((index, native)),
                 _ => {}
             }
         }
-        if video.is_none() && audio.is_none() {
+        if video.is_none() && sounds.is_empty() {
             return Err(Error::Failed("This file has no picture or sound to save.".into()));
         }
 
@@ -115,25 +189,19 @@ unsafe fn transcode(request: &Request, dest: &Path, hardware: bool, progress: &A
 
         let mut frame_duration = 333_333;
         let mut cut = None;
-        let mut video = match video {
-            Some((index, native)) => {
-                reader.SetStreamSelection(index, true)?;
-                let added = add_video(&reader, &writer, index, &native, request.rotation, request.crop)?;
-                (frame_duration, cut) = (added.frame_duration, added.cut);
-                Some(Track { source: index, sink: added.stream, done: false })
-            }
-            None => None,
-        };
-        let mut pcm = Pcm { bytes_per_second: 0, block: 1 };
-        let mut audio = match audio {
-            Some((index, native)) => {
-                reader.SetStreamSelection(index, true)?;
-                let (sink, format) = add_audio(&reader, &writer, index, &native)?;
-                pcm = format;
-                Some(Track { source: index, sink, done: false })
-            }
-            None => None,
-        };
+        let has_video = video.is_some();
+        let mut tracks = Vec::new();
+        if let Some((index, native)) = video {
+            reader.SetStreamSelection(index, true)?;
+            let added = add_video(&reader, &writer, index, &native, rate, request.crop)?;
+            (frame_duration, cut) = (added.frame_duration, added.cut);
+            tracks.push(Track { source: index, sink: added.stream, done: false, until: 0, pcm: None });
+        }
+        for (index, native) in &sounds {
+            reader.SetStreamSelection(*index, true)?;
+            let (sink, pcm) = add_audio(&reader, &writer, *index, native)?;
+            tracks.push(Track { source: *index, sink, done: false, until: 0, pcm: Some(pcm) });
+        }
 
         if start > 0 {
             // The reader lands on the keyframe before `start`; frames up to it are dropped below.
@@ -147,11 +215,10 @@ unsafe fn transcode(request: &Request, dest: &Path, hardware: bool, progress: &A
 
         let span = (end - start).max(1) as f64;
         loop {
-            let pending = |t: &Option<Track>| t.as_ref().is_some_and(|t| !t.done);
-            if !pending(&video) && !pending(&audio) {
+            if tracks.iter().all(|t| t.done) {
                 break;
             }
-            if cancel.load(Ordering::Relaxed) {
+            if watch.cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
 
@@ -169,27 +236,27 @@ unsafe fn transcode(request: &Request, dest: &Path, hardware: bool, progress: &A
                 return Err(Error::Failed("The file couldn't be read to the end of the clip.".into()));
             }
 
-            let has_video = video.is_some();
-            let is_video = video.as_ref().is_some_and(|t| t.source == index);
-            let track = if is_video { video.as_mut() } else { audio.as_mut() };
-            let Some(track) = track.filter(|t| t.source == index && !t.done) else { continue };
+            let Some(track) = tracks.iter_mut().find(|t| t.source == index && !t.done) else { continue };
+            let is_video = track.pcm.is_none();
 
             if flags & MF_SOURCE_READERF_STREAMTICK.0 as u32 != 0 && time >= start && time < end {
                 writer.SendStreamTick(track.sink, time - start)?;
             }
             if let Some(sample) = sample.filter(|_| time < end) {
-                if is_video {
-                    let sample = match &cut {
-                        Some(cut) => crop_nv12(&sample, cut)?,
-                        None => sample,
-                    };
-                    write_video(&writer, track.sink, &sample, time, frame_duration, start, end)?;
-                } else {
-                    write_audio(&writer, track.sink, &sample, time, &pcm, start, end)?;
-                }
+                let until = match &track.pcm {
+                    Some(pcm) => write_audio(&writer, track.sink, &sample, time, pcm, start, end)?,
+                    None => {
+                        let sample = match &cut {
+                            Some(cut) => crop_nv12(&sample, cut)?,
+                            None => sample,
+                        };
+                        write_video(&writer, track.sink, &sample, time, frame_duration, start, end)?
+                    }
+                };
+                track.until = track.until.max(until);
                 if is_video || !has_video {
                     let done = (time - start) as f64 / span;
-                    progress.store((done.clamp(0.0, 0.999) * 1000.0) as u32, Ordering::Relaxed);
+                    watch.progress.store((done.clamp(0.0, 0.999) * 1000.0) as u32, Ordering::Relaxed);
                 }
             } else if time >= end {
                 finish(&reader, track);
@@ -201,8 +268,22 @@ unsafe fn transcode(request: &Request, dest: &Path, hardware: bool, progress: &A
             }
         }
 
+        for track in tracks.iter().filter(|t| t.until == 0) {
+            let Some(pcm) = &track.pcm else {
+                return Err(Error::Failed("The video has no picture in this part.".into()));
+            };
+            // A track with nothing in it is still a track, but the writer wants something.
+            let silence = vec![0; (pcm.bytes_per_second / 10 / pcm.block * pcm.block) as usize];
+            let sample = copy_into_sample(&silence)?;
+            sample.SetSampleTime(0)?;
+            sample.SetSampleDuration(HNS as i64 / 10)?;
+            writer.WriteSample(track.sink, &sample)?;
+        }
         writer.Finalize()?;
-        Ok(())
+        let picture = tracks.iter().find(|t| t.pcm.is_none()).map(|t| t.until);
+        let length = picture.or_else(|| tracks.iter().map(|t| t.until).max()).unwrap_or(0);
+        // The frames were upright already (see `add_video`), so only Reel's turn is left.
+        Ok(Written { length: length as f64 / HNS, sounds: sounds.len(), turn: request.rotation % 360, warmup: AAC_WARMUP })
     }
 }
 
@@ -267,7 +348,7 @@ unsafe fn add_video(
     writer: &IMFSinkWriter,
     index: u32,
     native: &IMFMediaType,
-    rotation: u16,
+    rate: Option<f64>,
     crop: Option<Region>,
 ) -> Result<AddedVideo, Error> {
     unsafe {
@@ -330,12 +411,7 @@ unsafe fn add_video(
             }
         }
 
-        // Re-encoding at the source's own bitrate loses a little; never go below a
-        // generous rate for the size, so the clip looks like the original.
-        let fps = num as f64 / den as f64;
-        let floor = w as f64 * h as f64 * fps * 0.12;
-        let source = native.GetUINT32(&MF_MT_AVG_BITRATE).unwrap_or(0) as f64;
-        let bitrate = floor.max(source * 1.2).clamp(1_000_000.0, 80_000_000.0) as u32;
+        let bitrate = video_rate(rate, (w, h), num as f64 / den as f64);
 
         let output = MFCreateMediaType()?;
         output.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -347,11 +423,7 @@ unsafe fn add_video(
         output.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, aspect)?;
         output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
         // The frames are upright (see above): only the turn picked in Reel is left
-        // to ask of players. The MP4 sink writes it as a clockwise turn (checked by
-        // `examples/clip_probe.rs`).
-        if rotation % 360 != 0 {
-            output.SetUINT32(&MF_MT_VIDEO_ROTATION, u32::from(rotation % 360))?;
-        }
+        // to ask of players, which `media::mp4::finish` does.
 
         // No B-frames: they push the first frame back by one (the MP4 gets no edit
         // list to undo it), and at this bitrate they save next to nothing.
@@ -464,17 +536,18 @@ unsafe fn write_video(
     frame_duration: i64,
     start: i64,
     end: i64,
-) -> windows::core::Result<()> {
+) -> windows::core::Result<i64> {
     unsafe {
         let duration = sample.GetSampleDuration().ok().filter(|&d| d > 0).unwrap_or(frame_duration);
         if time + duration <= start {
-            return Ok(());
+            return Ok(0);
         }
         let from = time.max(start);
         let until = (time + duration).min(end);
         sample.SetSampleTime(from - start)?;
         sample.SetSampleDuration((until - from).max(1))?;
-        writer.WriteSample(stream, sample)
+        writer.WriteSample(stream, sample)?;
+        Ok(until - start)
     }
 }
 
@@ -487,7 +560,7 @@ unsafe fn write_audio(
     pcm: &Pcm,
     start: i64,
     end: i64,
-) -> windows::core::Result<()> {
+) -> windows::core::Result<i64> {
     unsafe {
         let buffer = sample.ConvertToContiguousBuffer()?;
         let mut data = std::ptr::null_mut();
@@ -506,10 +579,11 @@ unsafe fn write_audio(
             copy_into_sample(part).and_then(|out| {
                 out.SetSampleTime(time + to_time(skip) - start)?;
                 out.SetSampleDuration(to_time(keep - skip))?;
-                writer.WriteSample(stream, &out)
+                writer.WriteSample(stream, &out)?;
+                Ok(time + to_time(keep) - start)
             })
         } else {
-            Ok(())
+            Ok(0)
         };
         buffer.Unlock()?;
         result
@@ -528,4 +602,91 @@ unsafe fn copy_into_sample(bytes: &[u8]) -> windows::core::Result<IMFSample> {
         sample.AddBuffer(&buffer)?;
         Ok(sample)
     }
+}
+
+/// Decodes a whole file for the tests to look at.
+#[cfg(test)]
+pub(super) fn decode(path: &Path) -> super::tests::Seen {
+    use super::tests::{Picture, Seen};
+    let decoded = with_media_foundation(|| unsafe {
+        let info = media::sample::read(path).info().clone();
+        // Without video processing, frames come the way they are stored.
+        let mut seen = Seen { turn: info.of(Kind::Video).next().map_or(0, |t| t.turn), ..Seen::default() };
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)?;
+        for index in 0.. {
+            let Ok(native) = reader.GetNativeMediaType(index, 0) else { break };
+            let major = native.GetMajorType()?;
+            if major != MFMediaType_Video && major != MFMediaType_Audio {
+                continue;
+            }
+            // One track at a time, each from the start.
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            reader.SetStreamSelection(index, true)?;
+            let picture = major == MFMediaType_Video;
+            let (mut size, mut stride, mut rows, mut block) = ((0, 0), 0, 0, 2);
+            if picture {
+                let wanted = MFCreateMediaType()?;
+                wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+                reader.SetCurrentMediaType(index, None, &wanted)?;
+            } else {
+                let channels = native.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?;
+                block = 2 * channels as usize;
+                reader.SetCurrentMediaType(index, None, &pcm_type(48_000, channels)?)?;
+                seen.sounds.push((48_000, Vec::new()));
+            }
+            let mut position = PROPVARIANT::default();
+            (*position.Anonymous.Anonymous).vt = VT_I8;
+            reader.SetCurrentPosition(&GUID::zeroed(), &position)?;
+            loop {
+                let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
+                reader.ReadSample(index, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))?;
+                if picture {
+                    // The decoder may correct the size once it has seen the stream.
+                    let now = reader.GetCurrentMediaType(index)?;
+                    let full = unpack(now.GetUINT64(&MF_MT_FRAME_SIZE)?);
+                    size = info_size(&now).unwrap_or(full);
+                    stride = now.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(full.0, |s| (s as i32).unsigned_abs()) as usize;
+                    rows = full.1 as usize;
+                }
+                if let Some(sample) = sample {
+                    let buffer = sample.ConvertToContiguousBuffer()?;
+                    let (mut data, mut len) = (std::ptr::null_mut(), 0u32);
+                    buffer.Lock(&mut data, None, Some(&mut len))?;
+                    let data = std::slice::from_raw_parts(data, len as usize);
+                    if picture {
+                        let (w, h) = (size.0 as usize, size.1 as usize);
+                        let plane = |from: usize, h: usize| -> Vec<u8> {
+                            (0..h).flat_map(|y| data[from + y * stride..][..w].to_vec()).collect()
+                        };
+                        let (cb, cr) = plane(stride * rows, h / 2).chunks_exact(2).map(|c| (c[0], c[1])).unzip();
+                        seen.pictures.push(Picture { time: time as f64 / HNS, width: w, height: h, luma: plane(0, h), cb, cr });
+                    } else {
+                        let out = &mut seen.sounds.last_mut().unwrap().1;
+                        // Sound that says it starts later is preceded by silence.
+                        let at = (time as f64 / HNS * 48_000.0).round() as usize;
+                        if out.is_empty() {
+                            out.resize(at, 0);
+                        }
+                        out.extend(data.chunks_exact(block).map(|s| i16::from_le_bytes([s[0], s[1]])));
+                    }
+                    buffer.Unlock()?;
+                }
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    break;
+                }
+            }
+        }
+        Ok(seen)
+    });
+    decoded.unwrap_or_else(|err| panic!("{} doesn't decode: {err:?}", path.display()))
+}
+
+/// The visible part of a decoded frame, where that is smaller than what is stored.
+#[cfg(test)]
+unsafe fn info_size(format: &IMFMediaType) -> Option<(u32, u32)> {
+    let mut area = MFVideoArea::default();
+    let bytes = unsafe { std::slice::from_raw_parts_mut((&raw mut area).cast::<u8>(), size_of::<MFVideoArea>()) };
+    unsafe { format.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, bytes, None).ok()? };
+    Some((area.Area.cx as u32, area.Area.cy as u32))
 }

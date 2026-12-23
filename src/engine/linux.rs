@@ -14,7 +14,7 @@
 //! each frame straight to the UI.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -71,6 +71,8 @@ struct View {
     /// [`Backend::redraw`]), which saves holding a frame all the time.
     rotation: AtomicU16,
     own_turn: AtomicU16,
+    /// When the frame on screen is due, in nanoseconds.
+    shown: AtomicU64,
     /// Frames are playing one after another, so one can be left out.
     playing: AtomicBool,
     /// Frames are not to be shown yet: the file is still going to where it starts.
@@ -155,6 +157,11 @@ impl Backend {
                         return;
                     }
                     if let Some(frame) = frame_from_sample(&sample, view.turn()) {
+                        let segment = sample.segment().and_then(|s| s.downcast_ref::<gst::ClockTime>());
+                        let time = segment.and_then(|s| s.to_stream_time(sample.buffer()?.pts()));
+                        if let Some(time) = time {
+                            view.shown.store(time.nseconds(), Ordering::Relaxed);
+                        }
                         shared.put_frame(frame);
                         let _ = wake.try_send(());
                     }
@@ -266,9 +273,16 @@ impl Backend {
             Command::FrameBack if self.loaded => {
                 self.pause();
                 let frame = 1.0 / if self.snapshot.frame_rate > 0.0 { self.snapshot.frame_rate } else { 30.0 };
+                let still = !self.busy && self.pending_seek.is_none() && self.refine.is_none();
+                let to = if still {
+                    // The middle of the frame before the one on screen.
+                    self.view.shown.load(Ordering::Relaxed) as f64 / 1e9 - frame / 2.0
+                } else {
+                    self.target() - frame
+                };
                 // Straight there: a keyframe from seconds ago in between would flicker.
                 self.refine = None;
-                self.pending_seek = Some(Target { to: self.target() - frame, fast: false });
+                self.pending_seek = Some(Target { to, fast: false });
             }
             Command::SetRate(rate) => {
                 self.rate = rate;
