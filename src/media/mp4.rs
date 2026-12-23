@@ -691,6 +691,15 @@ impl<'a> Runs<'a> {
 }
 
 impl Movie {
+    pub fn keyframes(&self) -> Vec<f64> {
+        let Some(video) = self.traks.iter().find(|t| t.is_video()) else { return Vec::new() };
+        let samples = self.samples(video).unwrap_or_default();
+        let mut times: Vec<f64> = samples.iter().filter(|s| s.key).map(|s| video.seconds(s.shown())).collect();
+        times.retain(|&t| t >= 0.0);
+        times.sort_by(f64::total_cmp);
+        times
+    }
+
     pub fn video_rate(&self, start: f64, end: f64) -> Option<f64> {
         let trak = self.traks.iter().find(|t| t.is_video())?;
         let samples = self.samples(trak).ok()?;

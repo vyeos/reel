@@ -42,6 +42,8 @@ const PLAYING_TICK: Duration = Duration::from_millis(8);
 const IDLE_TICK: Duration = Duration::from_millis(250);
 /// How long after a command or a seek its result is looked for at the playing rate.
 const SETTLE: Duration = Duration::from_millis(600);
+/// How long a new output gets to come up with the frame of a paused video by itself.
+const LATE_FRAME: Duration = Duration::from_millis(200);
 /// Exact seeks that take longer than this show the keyframe before first.
 const SLOW_SEEK: Duration = Duration::from_millis(150);
 
@@ -65,6 +67,10 @@ pub(crate) struct Backend {
     crop: Option<Region>,
     /// When the frame on screen is due, in seconds.
     frame_time: f64,
+    /// Paused, and the output still owes the frame on screen, since then.
+    owed_since: Option<Instant>,
+    /// How often it was reminded.
+    reminders: u32,
     /// The player was told to step, and its frame isn't here yet.
     stepping: bool,
     subtitles: Subtitles,
@@ -109,6 +115,8 @@ impl Backend {
             own_turn: 0,
             crop: None,
             frame_time: 0.0,
+            owed_since: None,
+            reminders: 0,
             stepping: false,
             subtitles: Subtitles::new(move || {
                 let _ = kick.try_send(());
@@ -157,6 +165,7 @@ impl Backend {
         self.held = false;
         self.own_turn = 0;
         self.frame_time = 0.0;
+        self.owed_since = None;
         self.stepping = false;
         let opened = self.snapshot.opened;
         self.snapshot = Snapshot { status: Status::Loading, opened, paused: true, ..Default::default() };
@@ -234,6 +243,7 @@ impl Backend {
         // for one, as `ensure_output` does.
         if self.loaded && !self.playing() && self.last_buffer.is_none() && self.pending_seek.is_none() {
             self.pending_seek = Some((self.target(), false));
+            self.owed_since = Some(Instant::now());
         }
     }
 
@@ -254,7 +264,7 @@ impl Backend {
         // hair later: rounding must not end up on the one before.
         let from = if still { self.frame_time } else { self.target() };
         self.refine = None;
-        self.pending_seek = Some((from + (frames as f64 + 0.02) * frame, false));
+        self.pending_seek = Some((from + frames as f64 * frame + 0.001, false));
     }
 
     /// Where playback is going, or is.
@@ -371,7 +381,9 @@ impl Backend {
             let mut new_frame = false;
             if let Some(output) = self.output.as_ref().filter(|_| !self.held && !(hidden && self.last_frame.elapsed() < UNSEEN_INTERVAL)) {
                 let now = item.currentTime();
-                if output.hasNewPixelBufferForItemTime(now) {
+                // Paused, a new output doesn't always say that it has the frame.
+                let owes = self.owed_since.is_some() && !seeking;
+                if output.hasNewPixelBufferForItemTime(now) || owes {
                     let mut due = now;
                     if let Some(buffer) = output.copyPixelBufferForItemTime_itemTimeForDisplay(now, &mut due) {
                         self.last_buffer = Some(buffer);
@@ -379,9 +391,20 @@ impl Backend {
                             self.frame_time = due.seconds();
                         }
                         self.stepping = false;
+                        self.owed_since = None;
+                        self.reminders = 0;
                         self.redraw = true;
                     }
                 }
+            }
+            if self.playing() {
+                self.owed_since = None;
+            } else if self.owed_since.is_some_and(|since| since.elapsed() > LATE_FRAME) && !seeking {
+                // Nor does it always get one from a seek to where the player is already:
+                // so go a hair further, which is the same frame.
+                self.reminders += 1;
+                self.owed_since = Some(Instant::now()).filter(|_| self.reminders < 10);
+                self.pending_seek = Some((self.target() + 0.0005, false));
             }
             if self.redraw {
                 self.redraw = false;
@@ -409,7 +432,7 @@ impl Backend {
             let clock_due = self.playing() && self.last_publish.elapsed() >= Duration::from_millis(200);
             self.publish(new_frame || clock_due);
 
-            let settling = seeking || self.redraw || Instant::now() < self.busy_until;
+            let settling = seeking || self.redraw || self.owed_since.is_some() || Instant::now() < self.busy_until;
             if settling || self.playing() && self.snapshot.has_video && !hidden {
                 PLAYING_TICK
             } else {
@@ -426,7 +449,7 @@ impl Backend {
             let size = item.presentationSize();
             let (w, h) = (size.width.round().max(0.0) as u32, size.height.round().max(0.0) as u32);
             self.snapshot.status = Status::Ready;
-            self.snapshot.has_video = w > 0 && h > 0;
+            self.snapshot.has_video = w > 0 && h > 0 && picture_track(&item.asset()).is_some();
             self.snapshot.video_size = (w, h);
             let duration = item.duration().seconds();
             self.snapshot.duration = if duration.is_finite() { duration.max(0.0) } else { 0.0 };
@@ -513,8 +536,11 @@ impl Backend {
 
             // A new output only sees frames decoded after it was added. While
             // paused nothing new is decoded, so re-seek in place to get one.
-            if !self.playing() && self.pending_seek.is_none() {
-                self.pending_seek = Some((self.target(), false));
+            if !self.playing() {
+                self.owed_since = Some(Instant::now());
+                if self.pending_seek.is_none() {
+                    self.pending_seek = Some((self.target(), false));
+                }
             }
         }
     }

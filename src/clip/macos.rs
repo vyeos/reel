@@ -137,8 +137,9 @@ unsafe fn transcode(request: &Request, dest: &Path, rate: Option<f64>, watch: &W
     }
 
     unsafe {
-        let kind = if picture.is_some() { AVFileTypeMPEG4 } else { AVFileTypeAppleM4A };
-        let writer = AVAssetWriter::assetWriterWithURL_fileType_error(&file_url(dest), known(kind)?)
+        // Also for sound alone: as an M4A, the writer notes the silence at the start in a
+        // way only Apple's players know, instead of in an edit list.
+        let writer = AVAssetWriter::assetWriterWithURL_fileType_error(&file_url(dest), known(AVFileTypeMPEG4)?)
             .map_err(|err| failed("The clip couldn't be created", Some(err)))?;
         let mut picture = picture.map(|track| Picture::new(&asset, &track, &writer, request, rate)).transpose()?;
         let mut sounds =

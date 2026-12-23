@@ -52,6 +52,14 @@ fn describe(err: &windows::core::Error) -> String {
     }
 }
 
+/// Says at what an export failed, for errors that don't explain themselves.
+fn during(what: &str, err: windows::core::Error) -> Error {
+    match describe(&err) {
+        message if message.contains("(error 0x") => Error::Failed(format!("{} While {what}.", message)),
+        message => Error::Failed(message),
+    }
+}
+
 /// Runs `work` with COM and Media Foundation up on this thread.
 fn with_media_foundation<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
     unsafe {
@@ -208,10 +216,12 @@ unsafe fn transcode(
             let mut position = PROPVARIANT::default();
             (*position.Anonymous.Anonymous).vt = VT_I8;
             (*position.Anonymous.Anonymous).Anonymous.hVal = start;
-            reader.SetCurrentPosition(&GUID::zeroed(), &position)?;
+            // An MKV without an index can't be seeked in. It is then read from its start,
+            // which takes longer and gives the same clip.
+            let _ = reader.SetCurrentPosition(&GUID::zeroed(), &position);
         }
 
-        writer.BeginWriting()?;
+        writer.BeginWriting().map_err(|err| during("starting to write", err))?;
 
         let span = (end - start).max(1) as f64;
         loop {
@@ -231,7 +241,8 @@ unsafe fn transcode(
                 Some(&mut flags),
                 Some(&mut time),
                 Some(&mut sample),
-            )?;
+            )
+            .map_err(|err| during("reading", err))?;
             if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
                 return Err(Error::Failed("The file couldn't be read to the end of the clip.".into()));
             }
@@ -244,13 +255,15 @@ unsafe fn transcode(
             }
             if let Some(sample) = sample.filter(|_| time < end) {
                 let until = match &track.pcm {
-                    Some(pcm) => write_audio(&writer, track.sink, &sample, time, pcm, start, end)?,
+                    Some(pcm) => write_audio(&writer, track.sink, &sample, time, pcm, start, end)
+                        .map_err(|err| during("writing sound", err))?,
                     None => {
                         let sample = match &cut {
                             Some(cut) => crop_nv12(&sample, cut)?,
                             None => sample,
                         };
-                        write_video(&writer, track.sink, &sample, time, frame_duration, start, end)?
+                        write_video(&writer, track.sink, &sample, time, frame_duration, start, end)
+                            .map_err(|err| during("writing the picture", err))?
                     }
                 };
                 track.until = track.until.max(until);
@@ -259,10 +272,10 @@ unsafe fn transcode(
                     watch.progress.store((done.clamp(0.0, 0.999) * 1000.0) as u32, Ordering::Relaxed);
                 }
             } else if time >= end {
-                finish(&reader, track);
+                track.done = true;
             }
-            // A stream that has ended is simply done. Deselecting it as well makes the
-            // reader's next read fail now and then.
+            // A stream that has ended or passed the end of the clip is simply done, and
+            // stays selected: the reader's next read could fail if it wasn't.
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                 track.done = true;
             }
@@ -279,20 +292,11 @@ unsafe fn transcode(
             sample.SetSampleDuration(HNS as i64 / 10)?;
             writer.WriteSample(track.sink, &sample)?;
         }
-        writer.Finalize()?;
+        writer.Finalize().map_err(|err| during("finishing", err))?;
         let picture = tracks.iter().find(|t| t.pcm.is_none()).map(|t| t.until);
         let length = picture.or_else(|| tracks.iter().map(|t| t.until).max()).unwrap_or(0);
         // The frames were upright already (see `add_video`), so only Reel's turn is left.
         Ok(Written { length: length as f64 / HNS, sounds: sounds.len(), turn: request.rotation % 360, warmup: AAC_WARMUP })
-    }
-}
-
-/// Stops reading a stream once it has passed the end of the clip, so the rest of
-/// the file isn't decoded for nothing.
-unsafe fn finish(reader: &IMFSourceReader, track: &mut Track) {
-    track.done = true;
-    unsafe {
-        let _ = reader.SetStreamSelection(track.source, false);
     }
 }
 
@@ -619,7 +623,8 @@ pub(super) fn decode(path: &Path) -> super::tests::Seen {
             if major != MFMediaType_Video && major != MFMediaType_Audio {
                 continue;
             }
-            // One track at a time, each from the start.
+            // One track at a time, each with a reader that has read nothing yet.
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)?;
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(index, true)?;
             let picture = major == MFMediaType_Video;
@@ -635,9 +640,6 @@ pub(super) fn decode(path: &Path) -> super::tests::Seen {
                 reader.SetCurrentMediaType(index, None, &pcm_type(48_000, channels)?)?;
                 seen.sounds.push((48_000, Vec::new()));
             }
-            let mut position = PROPVARIANT::default();
-            (*position.Anonymous.Anonymous).vt = VT_I8;
-            reader.SetCurrentPosition(&GUID::zeroed(), &position)?;
             loop {
                 let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
                 reader.ReadSample(index, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))?;
@@ -665,6 +667,9 @@ pub(super) fn decode(path: &Path) -> super::tests::Seen {
                         let out = &mut seen.sounds.last_mut().unwrap().1;
                         // Sound that says it starts later is preceded by silence.
                         let at = (time as f64 / HNS * 48_000.0).round() as usize;
+                        if at.abs_diff(out.len()) > 2 {
+                            println!("DIAG at {} said {at}, {} long", out.len(), data.len() / block);
+                        }
                         if out.is_empty() {
                             out.resize(at, 0);
                         }
