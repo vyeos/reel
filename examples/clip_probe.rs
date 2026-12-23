@@ -13,6 +13,9 @@ mod crop;
 #[allow(dead_code)]
 #[path = "../src/clip/mod.rs"]
 mod clip;
+#[allow(dead_code)]
+#[path = "../src/media/mod.rs"]
+mod media;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32};
@@ -50,10 +53,10 @@ fn main() {
     };
     for (start, end) in ranges {
         let dest = dir.join(format!("clip-{start}-{end}.mp4"));
-        let request = clip::Request { source: source.clone(), dest: dest.clone(), start, end, rotation: 0, crop: None };
+        let request = clip::Request { source: source.clone(), dest: dest.clone(), start, end, rotation: 0, crop: None, mode: clip::Mode::Exact };
         let began = Instant::now();
         match clip::run(&request, &AtomicU32::new(0), &AtomicBool::new(false)) {
-            clip::Outcome::Done => {}
+            clip::Outcome::Done(_) => {}
             clip::Outcome::Cancelled => panic!("export was cancelled"),
             clip::Outcome::Failed(message) => panic!("export failed: {message}"),
         }
@@ -63,7 +66,7 @@ fn main() {
 
     // Cancelling part way leaves nothing behind.
     let dest = dir.join("cancelled.mp4");
-    let job = clip::start(clip::Request { source: source.clone(), dest: dest.clone(), start: 0.0, end: 20.0, rotation: 0, crop: None });
+    let job = clip::start(clip::Request { source: source.clone(), dest: dest.clone(), start: 0.0, end: 20.0, rotation: 0, crop: None, mode: clip::Mode::Exact });
     let deadline = Instant::now() + Duration::from_secs(20);
     while job.progress() < 0.05 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
@@ -88,7 +91,7 @@ fn main() {
     // An existing file is only replaced once the new clip is complete.
     let keep = dir.join("existing.mp4");
     std::fs::write(&keep, b"old").unwrap();
-    let bad = clip::Request { source: dir.join("missing.mp4"), dest: keep.clone(), start: 0.0, end: 1.0, rotation: 0, crop: None };
+    let bad = clip::Request { source: dir.join("missing.mp4"), dest: keep.clone(), start: 0.0, end: 1.0, rotation: 0, crop: None, mode: clip::Mode::Exact };
     let clip::Outcome::Failed(message) = clip::run(&bad, &AtomicU32::new(0), &AtomicBool::new(false)) else {
         panic!("a missing source should fail")
     };
@@ -99,8 +102,8 @@ fn main() {
     // A turn picked in Reel is written as the MP4's rotation, clockwise as shown.
     for rotation in [0u16, 90, 180, 270] {
         let dest = dir.join(format!("turned-{rotation}.mp4"));
-        let request = clip::Request { source: source.clone(), dest: dest.clone(), start: 1.0, end: 2.0, rotation, crop: None };
-        let clip::Outcome::Done = clip::run(&request, &AtomicU32::new(0), &AtomicBool::new(false)) else {
+        let request = clip::Request { source: source.clone(), dest: dest.clone(), start: 1.0, end: 2.0, rotation, crop: None, mode: clip::Mode::Exact };
+        let clip::Outcome::Done(_) = clip::run(&request, &AtomicU32::new(0), &AtomicBool::new(false)) else {
             panic!("turned export failed")
         };
         let shown = display_rotation(&dest);
@@ -112,8 +115,8 @@ fn main() {
     // the file and 180° in Reel still play as 270°.
     let dest = dir.join("turned-twice.mp4");
     let request =
-        clip::Request { source: dir.join("turned-90.mp4"), dest: dest.clone(), start: 0.0, end: 0.5, rotation: 180, crop: None };
-    let clip::Outcome::Done = clip::run(&request, &AtomicU32::new(0), &AtomicBool::new(false)) else {
+        clip::Request { source: dir.join("turned-90.mp4"), dest: dest.clone(), start: 0.0, end: 0.5, rotation: 180, crop: None, mode: clip::Mode::Exact };
+    let clip::Outcome::Done(_) = clip::run(&request, &AtomicU32::new(0), &AtomicBool::new(false)) else {
         panic!("turned export failed")
     };
     assert_eq!(stored_size(&dest), (720, 1280), "the frames are stored upright, not squeezed into 1280×720");
@@ -127,8 +130,8 @@ fn main() {
     for (from, region, size) in [(source.clone(), middle, (640, 360)), (dir.join("turned-90.mp4"), left_half, (360, 1280))] {
         let dest = dir.join(format!("cropped-{}x{}.mp4", size.0, size.1));
         let _ = std::fs::remove_file(&dest);
-        let request = clip::Request { source: from, dest: dest.clone(), start: 0.0, end: 0.5, rotation: 0, crop: Some(region) };
-        let clip::Outcome::Done = clip::run(&request, &AtomicU32::new(0), &AtomicBool::new(false)) else {
+        let request = clip::Request { source: from, dest: dest.clone(), start: 0.0, end: 0.5, rotation: 0, crop: Some(region), mode: clip::Mode::Exact };
+        let clip::Outcome::Done(_) = clip::run(&request, &AtomicU32::new(0), &AtomicBool::new(false)) else {
             panic!("cropped export failed")
         };
         assert_eq!(stored_size(&dest), size);

@@ -8,6 +8,9 @@ mod crop;
 #[allow(dead_code)]
 #[path = "../src/engine/mod.rs"]
 mod engine;
+#[allow(dead_code)]
+#[path = "../src/media/mod.rs"]
+mod media;
 
 use std::time::{Duration, Instant};
 
@@ -24,7 +27,7 @@ fn main() {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             let _ = rx.recv_timeout(Duration::from_millis(100));
-            if let Some(f) = engine.shared.frame.lock().unwrap().take() {
+            if let Some(f) = engine.take_frame() {
                 if pred(&f) {
                     return f;
                 }
@@ -99,7 +102,7 @@ fn main() {
     let mut frames = 0;
     while start.elapsed() < Duration::from_secs(2) {
         let _ = rx.recv_timeout(Duration::from_millis(50));
-        if engine.shared.frame.lock().unwrap().take().is_some() {
+        if engine.take_frame().is_some() {
             frames += 1;
         }
     }

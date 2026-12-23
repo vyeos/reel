@@ -124,7 +124,9 @@ echo "To make it the default player: $default"
 if [ "$os" = linux ] && ! command -v gst-inspect-1.0 >/dev/null 2>&1; then
   echo
   echo "Reel plays video through GStreamer, which doesn't look installed. On Debian/Ubuntu:"
-  echo "  sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav"
+  echo "  sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good \\"
+  echo "    gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav"
   echo "On Fedora:"
-  echo "  sudo dnf install gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugin-libav"
+  echo "  sudo dnf install gstreamer1-plugins-base gstreamer1-plugins-good \\"
+  echo "    gstreamer1-plugins-bad-free gstreamer1-plugin-openh264 gstreamer1-plugin-libav"
 fi

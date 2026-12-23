@@ -69,9 +69,16 @@ install skips this).
 
 **Formats.** Whatever the system can decode. Windows plays MP4, MKV, MOV, AVI
 and WMV out of the box; HEVC, VP9 and AV1 need their free extensions from the
-Microsoft Store. macOS plays MP4, MOV and M4V. On Linux, install
-`gstreamer1.0-libav` (Fedora: `gstreamer1-plugin-libav`) for the widest
-support.
+Microsoft Store. macOS plays MP4, MOV and M4V. On Linux it depends on the
+GStreamer plugins that are installed. The packages above ask for the ones that
+play most files and save clips; if yours were left out, install
+`gstreamer1.0-plugins-good`, `-bad`, `-ugly` and `gstreamer1.0-libav` (Fedora:
+`gstreamer1-plugins-good`, `gstreamer1-plugins-bad-free`,
+`gstreamer1-plugin-openh264` and `gstreamer1-plugin-libav`).
+
+**Clips.** An exact clip is encoded anew as an MP4 (H.264 and AAC) and works for
+any file that plays. A fast one is copied as it is, from MP4, MOV, MKV and WebM
+files. Every clip is opened again and checked before it gets its name.
 
 ## Build
 
@@ -85,8 +92,8 @@ X11/Wayland ones; see [`release.yml`](.github/workflows/release.yml).
 
 ## Status
 
-Windows is the platform Reel is developed and tested on. The macOS and Linux
-backends build in CI but haven't had much real-world use yet; issues welcome.
+Every feature works on Windows, macOS and Linux, and CI plays, seeks and saves
+clips on all three. Windows has had the most real-world use; issues welcome.
 
 [DESIGN.md](docs/DESIGN.md) has the design rules and
 [RELEASE.md](docs/RELEASE.md) how releases are built.
