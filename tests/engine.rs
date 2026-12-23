@@ -158,6 +158,14 @@ impl Player {
         state
     }
 
+    /// Lets time pass, leaving the frame that comes for whoever looks next.
+    fn wait(&self, seconds: f64) {
+        let end = Instant::now() + Duration::from_secs_f64(seconds);
+        while Instant::now() < end {
+            self.turn();
+        }
+    }
+
     /// Frames and wake-ups over a while.
     fn watch(&self, seconds: f64) -> (usize, usize) {
         let (mut frames, mut wakes) = (0, 0);
@@ -364,15 +372,15 @@ fn seeks_while_switching() {
         let send = |command| player.engine.send(command);
         let (first, second) = (20 + round, 110 - round);
         send(Command::SetAudioTrack(1));
-        player.watch(wait);
+        player.wait(wait);
         send(Command::Seek { to: (first as f64 + 0.5) / 30.0, fast: false });
-        player.watch(wait);
+        player.wait(wait);
         send(Command::SetAudioTrack(0));
         player.shows(first);
         send(Command::FrameStep);
         player.shows(first + 1);
         send(Command::SetAudioTrack(1));
-        player.watch(wait);
+        player.wait(wait);
         send(Command::Seek { to: (second as f64 + 0.5) / 30.0, fast: false });
         player.shows(second);
         player.watch(0.3);
