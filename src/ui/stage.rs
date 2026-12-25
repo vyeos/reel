@@ -13,8 +13,8 @@ use crate::family::kit::{self, ISLAND_GAP, ISLAND_H, Kind, button, hint, icon, m
 use crate::family::menu;
 use crate::family::panel::Page;
 use crate::keys::{
-    LoadSubtitles, NextFile, OPEN_KEYS, Open, PreviousFile, RotateCw, SETTINGS_KEYS, SaveFrame, ToggleClip, ToggleCrop,
-    ToggleFullscreen, ToggleHelp, TogglePlay, ToggleSettings,
+    COPY_KEYS, CopyFrame, LoadSubtitles, NextFile, OPEN_KEYS, Open, PreviousFile, RotateCw, SETTINGS_KEYS, SaveFrame,
+    ToggleClip, ToggleCrop, ToggleFullscreen, ToggleHelp, TogglePlay, ToggleSettings,
 };
 use crate::player::{CropDrag, FORMATS, Player, VOLUME_STEP, crop_to_screen};
 use crate::theme::{self, fs, r};
@@ -183,6 +183,7 @@ impl Player {
             menu::action("Clip", ToggleClip).keys("C").enabled(ready && !self.busy()),
             menu::action("Crop", ToggleCrop).keys("Shift C").enabled(self.crop_available()),
             menu::action("Rotate", RotateCw).keys("R").enabled(video),
+            menu::action("Copy frame", CopyFrame).keys(COPY_KEYS).enabled(video),
             menu::action("Save frame as image", SaveFrame).keys("Shift S").enabled(video),
             menu::separator(),
             menu::action(if self.fullscreen { "Exit full screen" } else { "Full screen" }, ToggleFullscreen).keys("F"),

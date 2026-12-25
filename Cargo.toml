@@ -14,6 +14,8 @@ harness = false
 
 [dependencies]
 anyhow = "1"
+# Copying a frame (src/clipboard.rs): GPUI's clipboard has only text on Linux.
+arboard = { version = "3.6", features = ["wayland-data-control"] }
 flume = { version = "0.11", default-features = false, features = ["async"] }
 gpui = "0.2.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -40,6 +42,10 @@ windows = { version = "0.61", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    # Keeping the screen on (src/awake.rs).
+    "Win32_System_Power",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
     "Win32_System_Variant",
 ] }
 windows-core = "0.61"
@@ -47,7 +53,7 @@ windows-core = "0.61"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSString", "NSURL", "NSValue", "NSObject"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSProcessInfo", "NSString", "NSURL", "NSValue", "NSObject"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-media", "objc2-core-video", "objc2-core-foundation", "objc2-core-audio-types", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVPlayerItemTrack", "AVAsset", "AVAssetTrack", "AVAssetReader", "AVAssetReaderOutput", "AVAssetWriter", "AVAssetWriterInput", "AVMediaFormat", "AVMediaSelection", "AVMediaSelectionGroup", "AVVideoSettings", "AVAnimation"] }
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
@@ -59,6 +65,8 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
+# Keeping the screen on (src/awake.rs), with the version GPUI's file dialogs use.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [build-dependencies]
 # Rasterise the logo SVGs into the app icon (see build.rs).

@@ -10,6 +10,7 @@
 //! - [`clip`]: saving a range of the file as a new clip, or trimming it;
 //!   [`replace`]: putting the trimmed file in the original's place
 //! - [`crop`]: crop geometry; [`frame`]: saving a frame as a picture; [`times`]: times as text
+//! - [`clipboard`]: copying a frame; [`awake`]: keeping the screen on while a video plays
 //! - [`theme`]: the shared look, and Reel's own colors and sizes
 //! - [`prefs`]: Reel's own settings, a page of the Settings window
 //! - [`memory`]: the volume, and where long videos were left; [`folder`]: the files next to the open one
@@ -21,7 +22,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assets;
+mod awake;
 mod clip;
+mod clipboard;
 mod crop;
 mod engine;
 #[allow(dead_code)] // Shared with the other apps: Reel uses most of it.
@@ -84,6 +87,7 @@ fn main() {
         keys::bind_keys(cx);
         platform::init(cx);
         cx.on_action(|_: &keys::Quit, cx| quit::quit(cx));
+        cx.on_app_quit(|_| async { clipboard::close() }).detach();
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
