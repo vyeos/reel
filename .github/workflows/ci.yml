@@ -30,7 +30,7 @@ jobs:
           run=true
           if [ "$RUNNER_OS" = Windows ] && [ "$GITHUB_EVENT_NAME" = pull_request ] &&
             git diff --quiet HEAD^1 HEAD -- src/engine src/media src/clip src/crop.rs \
-              tests patches Cargo.toml Cargo.lock; then
+              tests patches Cargo.toml Cargo.lock .github/workflows/ci.yml; then
             run=false
           fi
           echo "run=$run" | tee -a "$GITHUB_OUTPUT"
