@@ -63,9 +63,8 @@ scripts/macos-bundle.sh         builds the .app from a binary
 1. Bump `version` in `Cargo.toml` and run `cargo build` so `Cargo.lock`
    follows.
 2. Commit, push to `main`, and wait for CI and the Release workflow to pass on
-   all three systems. That Release run publishes nothing: it saves the build
-   cache the tag's run starts from, so a tag pushed before it is done builds
-   everything again.
+   all three systems. That Release run publishes nothing. It keeps the
+   installers under **Artifacts** on its page, to try before the release.
 3. Tag and push the tag:
 
    ```sh
@@ -73,9 +72,10 @@ scripts/macos-bundle.sh         builds the .app from a binary
    git push origin v0.2.0
    ```
 
-4. The Release workflow builds the three platforms in parallel, tests each
-   installer, then publishes the release with notes generated from the
-   commits since the last tag.
+4. The Release workflow publishes the installers from step 2, with notes
+   generated from the commits since the last tag. If there are none for the
+   tagged commit (it isn't the one that was built, that run isn't done, or its
+   files have expired), it first builds and tests them itself.
 
 To try the packaging without publishing, run the Release workflow by hand
 from the Actions tab (`workflow_dispatch`). It builds and tests everything
@@ -113,8 +113,12 @@ distributions)
   an Applications link.
 - Runs `install.sh --archive` on the `.dmg`, checks, uninstalls.
 
+**Find** (`ubuntu-latest`)
+- For a tag, looks for a Release run on `main` that passed for the same commit
+  and still has its files. With one, the three jobs above are skipped.
+
 **Release** (`ubuntu-latest`, tags only)
-- Downloads every job's artifacts and runs
+- Downloads the artifacts of that run, or of this one, and runs
   `gh release create <tag> dist/* --generate-notes`.
 
 ## Installers
