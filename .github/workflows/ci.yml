@@ -17,6 +17,23 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # a pull request's merge commit and the commit before it
+
+      # Media Foundation takes minutes to install on Windows, and the tests that play
+      # and cut real files need it. A pull request that can't change playback goes
+      # without them there; main, Linux and macOS always run them.
+      - name: Look for playback changes
+        id: playback
+        shell: bash
+        run: |
+          run=true
+          if [ "$RUNNER_OS" = Windows ] && [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            git diff --quiet HEAD^1 HEAD -- src/engine src/media src/clip src/crop.rs \
+              tests patches Cargo.toml Cargo.lock .github/workflows/ci.yml; then
+            run=false
+          fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
@@ -32,7 +49,7 @@ jobs:
 
       # Windows Server comes without Media Foundation, which every other edition has.
       - name: Install Media Foundation
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.playback.outputs.run == 'true'
         run: |
           if ((Get-WindowsFeature Server-Media-Foundation).InstallState -ne 'Installed') {
             Install-WindowsFeature Server-Media-Foundation
@@ -45,9 +62,9 @@ jobs:
         run: cargo build --locked
 
       - name: Test
-        run: cargo test --locked --bins
+        run: cargo test --locked --bins -- ${{ steps.playback.outputs.run == 'false' && '--skip clip::' || '' }}
 
       # Plays files with the system's own engine.
       - name: Test the engine
-        if: success() || failure()
+        if: (success() || failure()) && steps.playback.outputs.run == 'true'
         run: cargo test --locked --test engine
