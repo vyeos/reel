@@ -5,10 +5,15 @@
 //! - [`player`]: the player itself: what is open, and what keys and the pointer do
 //! - [`ui`]: everything that draws, one file per region of the window
 //! - [`keys`]: the actions and their keys
-//! - [`clip`]: saving a range of the file as a new clip, or trimming it
+//! - [`media`]: reading and writing MP4 and MKV files without the system's help: tracks,
+//!   subtitles, and cutting without encoding
+//! - [`clip`]: saving a range of the file as a new clip, or trimming it;
+//!   [`replace`]: putting the trimmed file in the original's place
 //! - [`crop`]: crop geometry; [`frame`]: saving a frame as a picture; [`times`]: times as text
+//! - [`clipboard`]: copying a frame; [`awake`]: keeping the screen on while a video plays
 //! - [`theme`]: the shared look, and Reel's own colors and sizes
-//! - [`prefs`]: Reel's own settings (seek step), a page of the Settings window
+//! - [`prefs`]: Reel's own settings, a page of the Settings window
+//! - [`memory`]: the volume, and where long videos were left; [`folder`]: the files next to the open one
 //! - [`family`]: what Reel shares with Still and Leaf: the look, the widgets, Settings, updates
 //! - [`platform`]: app id, macOS menu bar and Dock icon, "Open with" paths
 //! - [`assets`]: embedded icons and fonts
@@ -17,16 +22,22 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assets;
+mod awake;
 mod clip;
+mod clipboard;
 mod crop;
 mod engine;
 #[allow(dead_code)] // Shared with the other apps: Reel uses most of it.
 mod family;
-mod platform;
+mod folder;
 mod frame;
 mod keys;
+mod media;
+mod memory;
+mod platform;
 mod player;
 mod prefs;
+mod replace;
 mod theme;
 mod times;
 mod ui;
@@ -34,27 +45,36 @@ mod ui;
 use std::path::PathBuf;
 
 use gpui::{
-    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, px,
-    size,
+    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
+    point, px, size,
 };
 
 use crate::assets::Assets;
+use crate::family::instance::{self, Launch};
+use crate::family::quit;
 use crate::player::Player;
 
 /// Reel as the shared code ([`family`]) knows it.
 pub static APP: family::AppInfo =
-    family::AppInfo { name: "Reel", slug: "reel", repo: "vyeos/reel", accent: theme::ACCENT };
+    family::AppInfo { name: "Reel", slug: "reel", repo: "vyeos/reel", accent: theme::ACCENT, library: None };
 
 fn main() {
-    let initial = std::env::args_os().nth(1).map(PathBuf::from);
+    // Files opened while Reel runs go to the one running.
+    let launch = Launch::from_args();
+    let (open_tx, open_rx) = flume::unbounded();
+    if !instance::claim(&APP, family::app_dir(&APP), &launch, open_tx.clone()) {
+        return;
+    }
 
     let app = Application::new().with_assets(Assets);
 
     // On macOS, "Open with Reel" and double-clicking a video arrive as an
-    // event, not as an argument. Queue them until the window is there.
-    let (open_tx, open_rx) = flume::unbounded::<Vec<String>>();
+    // event, not as an argument.
     app.on_open_urls(move |urls| {
-        let _ = open_tx.send(urls);
+        let paths: Vec<_> = urls.iter().filter_map(|url| platform::file_url_to_path(url)).collect();
+        if !paths.is_empty() {
+            let _ = open_tx.send(paths);
+        }
     });
 
     app.run(move |cx: &mut App| {
@@ -66,7 +86,8 @@ fn main() {
         family::bind_keys(cx);
         keys::bind_keys(cx);
         platform::init(cx);
-        cx.on_action(|_: &keys::Quit, cx| cx.quit());
+        cx.on_action(|_: &keys::Quit, cx| quit::quit(cx));
+        cx.on_app_quit(|_| async { clipboard::close() }).detach();
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -74,40 +95,75 @@ fn main() {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(1120.), px(700.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Reel".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(13.), px(15.))),
-            }),
-            window_min_size: Some(size(px(560.), px(360.))),
-            app_id: Some(platform::APP_ID.into()),
-            // Linux: let the window manager draw the frame where it can; the
-            // title bar falls back to its own buttons where it can't.
-            window_decorations: Some(WindowDecorations::Server),
-            ..Default::default()
-        };
-
-        let window = cx
-            .open_window(options, |window, cx| {
-                let view = cx.new(|cx| Player::new(initial, cx));
-                let focus = view.read(cx).focus_handle.clone();
-                window.focus(&focus);
-                view
-            })
-            .expect("failed to open window");
-        cx.activate(true);
-
+        open(launch.paths, cx);
         cx.spawn(async move |cx| {
-            while let Ok(urls) = open_rx.recv_async().await {
-                let Some(path) = urls.iter().find_map(|url| platform::file_url_to_path(url)) else {
-                    continue;
-                };
-                let _ = window.update(cx, |player, _, cx| player.open(path, cx));
+            while let Ok(paths) = open_rx.recv_async().await {
+                let _ = cx.update(|cx| open(paths, cx));
             }
         })
         .detach();
     });
+}
+
+/// Plays `paths` in the window in front, as players do: two at once would talk
+/// over each other. Without any, or without a window, opens a new one.
+fn open(paths: Vec<PathBuf>, cx: &mut App) {
+    let windows: Vec<WindowHandle<Player>> = cx.windows().iter().filter_map(|w| w.downcast()).collect();
+    let front = cx.active_window().and_then(|w| w.downcast()).or(windows.last().copied());
+    // One with nothing in it does for a new one.
+    let empty = windows.iter().find(|w| w.read(cx).is_ok_and(|p| p.source.is_none())).copied();
+    let window = if paths.is_empty() { empty } else { front }.or_else(|| new_window(windows.len(), cx));
+    if let Some(window) = window {
+        let _ = window.update(cx, |player, window, cx| {
+            window.activate_window();
+            player.open_all(&paths, cx);
+        });
+    }
+    cx.activate(true);
+}
+
+fn new_window(others: usize, cx: &mut App) -> Option<WindowHandle<Player>> {
+    let mut bounds = Bounds::centered(None, size(px(1120.), px(700.)), cx);
+    // Not exactly over the others.
+    let step = px(28.) * (others % 6) as f32;
+    bounds.origin += point(step, step);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Reel".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(13.), px(15.))),
+        }),
+        window_min_size: Some(size(px(560.), px(360.))),
+        app_id: Some(platform::APP_ID.into()),
+        // Linux: let the window manager draw the frame where it can; the
+        // title bar falls back to its own buttons where it can't.
+        window_decorations: Some(WindowDecorations::Server),
+        ..Default::default()
+    };
+    let opened = cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| Player::new(window, cx));
+        let focus = view.read(cx).focus_handle.clone();
+        window.focus(&focus);
+        // The close button and Alt F4 ask about a clip that is still being
+        // saved, and so do quitting and an update.
+        let player = view.downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            player.update(cx, |player, cx| player.should_close(window, cx)).unwrap_or(true)
+        });
+        let player = view.downgrade();
+        quit::guard(window, cx, move |leave, _, cx| {
+            let _ = player.update(cx, |player, cx| player.leave_then(cx, move |cx| leave.go(cx)));
+        });
+        view
+    });
+    match opened {
+        Ok(window) => Some(window),
+        // Without the first window there is nothing to run for.
+        Err(err) if others == 0 => panic!("failed to open window: {err}"),
+        Err(err) => {
+            eprintln!("reel: could not open another window: {err}");
+            None
+        }
+    }
 }

@@ -176,11 +176,17 @@ The apps update themselves from these releases (`src/family/update.rs`):
    installed (the setup exe, the Windows zip, the dmg or the Linux
    tar.gz) and checks it against the release's `SHA256SUMS`, which the
    release job writes. A release without that file can't be installed by
-   the app.
-3. The title bar then shows **Update to x.y.z**. Clicking it hands over:
-   on Windows, the setup exe runs silently with `/RELAUNCH=1` (the
-   installer's `[Run]` section starts the app again); the zip, the `.app`
-   bundle and install.sh's copy are swapped in place and restarted.
+   the app. The download is in a folder only this user can get into.
+3. The title bar then shows **Update to x.y.z**. Clicking it checks the
+   download once more and asks every window whether the app may leave
+   (unsaved edits, an export still running). Then it hands over: on Windows,
+   the setup exe runs silently with `/RELAUNCH=1` (the installer's `[Run]`
+   section starts the app again); the zip, the `.app` bundle and
+   install.sh's copy are swapped in place, all or nothing, and restarted.
+
+The checksums come from the same release as the files. They catch a broken
+or changed download, not a release someone else published: that takes a
+signature, made with a key only the owner has.
 
 Copies a package manager installed (.deb, .rpm) and development builds only
 announce a release, with a link to its page. Settings has a switch to turn

@@ -9,21 +9,31 @@
 //! - [`file`]: `theme.toml`, the one theme file every app reads
 //! - [`look`]: the colors, corners and fonts worked out from it
 //! - [`kit`]: the building blocks every app draws with (docs/DESIGN.md)
+//! - [`focus`]: which part of the window has the keys; Tab, dialogs
+//! - [`menu`]: the right-click menu
 //! - [`icons`]: the icons, one set for every app
 //! - [`input`]: a text box
 //! - [`panel`]: the Settings window, and the title bar's update button
 //! - [`fonts`]: the list of fonts it opens
 //! - [`update`]: finding, downloading and installing a newer release
+//! - [`quit`]: asking every window before the app leaves
+//! - [`instance`]: one running app, which later launches hand their files to
 
 pub mod file;
+#[allow(dead_code)] // Not every app draws clickable boxes of its own.
+pub mod focus;
 mod fonts;
 pub mod icons;
 #[allow(dead_code)] // Not every app has text boxes of its own.
 pub mod input;
+pub mod instance;
 #[allow(dead_code)] // Not every app draws with all of it.
 pub mod kit;
 pub mod look;
+#[allow(dead_code)] // Not every menu needs all of it.
+pub mod menu;
 pub mod panel;
+pub mod quit;
 pub mod update;
 
 use std::io;
@@ -39,10 +49,14 @@ pub struct AppInfo {
     pub repo: &'static str,
     /// The app's own accent (docs/DESIGN.md), used unless the theme file sets one.
     pub accent: u32,
+    /// A library that comes with the app in every release and is updated with
+    /// it, without the system's prefix and ending: "pdfium".
+    pub library: Option<&'static str>,
 }
 
 /// The keys of what is in here. Call it once, as the app starts.
 pub fn bind_keys(cx: &mut gpui::App) {
+    focus::bind_keys(cx);
     input::bind_input_keys(cx);
     fonts::bind_keys(cx);
 }
@@ -67,6 +81,28 @@ pub fn dir() -> Option<PathBuf> {
     }
 }
 
+/// Gives large buffers (a picture, a page) back to the system as soon as they
+/// are let go of. glibc stops doing that by itself: after the first few it
+/// keeps blocks of up to 32 MB for later. Call it first thing in `main`. Not
+/// for an app that takes and lets go of such buffers all the time, as Reel does
+/// with its frames: each one would have to be mapped anew.
+pub fn free_large_buffers_at_once() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn mallopt(param: i32, value: i32) -> i32;
+        }
+        const M_MMAP_THRESHOLD: i32 = -3;
+        // SAFETY: only sets a number, before there is any other thread.
+        unsafe { mallopt(M_MMAP_THRESHOLD, 1 << 20) };
+    }
+}
+
+/// `app`'s own folder in it.
+pub fn app_dir(app: &AppInfo) -> Option<PathBuf> {
+    Some(dir()?.join(app.slug))
+}
+
 /// `key = value` lines, skipping blanks and `#` comments.
 pub(crate) fn pairs(text: &str) -> impl Iterator<Item = (&str, &str)> {
     text.lines()
@@ -86,4 +122,37 @@ pub(crate) fn write_file(path: &Path, contents: &str) -> io::Result<()> {
     let tmp = path.with_file_name(format!(".{name}.tmp"));
     std::fs::write(&tmp, contents)?;
     std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::AppInfo;
+
+    /// Not any of the apps, so tests never touch what those have on this machine.
+    pub static APP: AppInfo =
+        AppInfo { name: "Testing", slug: "testing", repo: "vyeos/testing", accent: 0x7c8cff, library: Some("extra") };
+
+    /// An empty folder of a test's own, gone when the test is over.
+    pub struct Folder(PathBuf);
+
+    impl Folder {
+        pub fn new(name: &str) -> Folder {
+            let path = std::env::temp_dir().join(format!("vyeos-test-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Folder(path)
+        }
+
+        pub fn path(&self) -> PathBuf {
+            self.0.clone()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 }

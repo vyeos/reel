@@ -14,6 +14,7 @@
 //! of their own below it. The shared widgets are in [`crate::family::kit`] and
 //! the colors in [`crate::theme`]; the rules behind them are in docs/DESIGN.md.
 
+mod ask;
 mod clipbar;
 mod controls;
 mod cropbar;
@@ -30,7 +31,7 @@ use gpui::{prelude::*, *};
 use crate::engine::{Command, Status};
 use crate::family::{kit, panel::Page};
 use crate::keys::*;
-use crate::player::{Player, VOLUME_STEP};
+use crate::player::{Answer, Player, VOLUME_STEP};
 use crate::theme;
 
 impl Render for Player {
@@ -44,16 +45,32 @@ impl Render for Player {
         let this = cx.entity().downgrade();
 
         let searching = self.settings_open && self.settings.read(cx).typing();
-        kit::window_root("player", window)
-            // Letters typed into the search in Settings aren't shortcuts.
-            .key_context(if searching { "Searching" } else { "Player" })
+        kit::window_root("player", &self.focus_handle, window)
+            // Under a question or Settings the player's keys are off, but for a few.
+            .key_context(if !self.asks.is_empty() {
+                "Dialog"
+            } else if searching {
+                "Searching"
+            } else if self.settings_open {
+                "Settings"
+            } else {
+                "Player"
+            })
             .when(hide_cursor, |d| d.cursor(CursorStyle::None))
             .on_action(cx.listener(|this, _: &Open, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle_play(cx)))
             .on_action(cx.listener(|this, _: &SeekBack, _, cx| this.seek_step(-1.0, cx)))
             .on_action(cx.listener(|this, _: &SeekForward, _, cx| this.seek_step(1.0, cx)))
-            .on_action(cx.listener(|this, _: &VolumeUp, _, cx| this.nudge_volume(VOLUME_STEP, cx)))
-            .on_action(cx.listener(|this, _: &VolumeDown, _, cx| this.nudge_volume(-VOLUME_STEP, cx)))
+            .on_action(cx.listener(|this, _: &VolumeUp, window, cx| {
+                if !this.step_menu(-1, window, cx) {
+                    this.nudge_volume(VOLUME_STEP, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &VolumeDown, window, cx| {
+                if !this.step_menu(1, window, cx) {
+                    this.nudge_volume(-VOLUME_STEP, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleMute, _, cx| this.toggle_mute(cx)))
             .on_action(cx.listener(|_, _: &ToggleFullscreen, window, _| window.toggle_fullscreen()))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
@@ -67,8 +84,9 @@ impl Render for Player {
             .on_action(cx.listener(|this, _: &MarkEnd, _, cx| this.mark(true, cx)))
             .on_action(cx.listener(|this, _: &SaveClip, _, cx| this.save_clip(cx)))
             .on_action(cx.listener(|this, _: &TrimFile, _, cx| this.trim_file(cx)))
-            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm_trim(cx)))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.answer(Answer::First, cx)))
             .on_action(cx.listener(|this, _: &SaveFrame, _, cx| this.save_frame(cx)))
+            .on_action(cx.listener(|this, _: &CopyFrame, _, cx| this.copy_frame(cx)))
             .on_action(cx.listener(|this, _: &ToggleCrop, _, cx| this.toggle_crop(cx)))
             .on_action(cx.listener(|this, _: &ApplyCrop, _, cx| this.apply_crop(cx)))
             .on_action(cx.listener(|this, _: &CycleAspect, _, cx| this.cycle_aspect(cx)))
@@ -82,24 +100,27 @@ impl Render for Player {
             }))
             .on_action(cx.listener(|this, _: &FrameBack, _, cx| {
                 if this.ready() {
-                    this.engine.send(Command::Pause);
+                    this.engine.send(Command::FrameBack);
                     this.snap.paused = true;
-                    let fps = if this.snap.frame_rate > 0.0 { this.snap.frame_rate } else { 30.0 };
-                    this.seek_by(-1.0 / fps, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Restart, _, cx| {
-                if this.ready() {
-                    this.engine.send(Command::Seek { to: 0.0, fast: false });
-                    this.snap.position = 0.0;
                     cx.notify();
                 }
             }))
+            .on_action(cx.listener(|this, _: &Restart, _, cx| this.restart(cx)))
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| {
+                if this.should_close(window, cx) {
+                    window.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step_file(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousFile, _, cx| this.step_file(-1, cx)))
+            .on_action(cx.listener(|this, _: &LoadSubtitles, _, cx| this.prompt_subtitles(cx)))
+            .on_action(cx.listener(|this, _: &NextSubtitles, _, cx| this.step_subtitles(cx)))
             .on_action(cx.listener(|this, _: &ToggleHelp, _, cx| this.toggle_settings(Page::Shortcuts, cx)))
             .on_action(cx.listener(|this, _: &ToggleSettings, _, cx| this.toggle_settings(Page::Look, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if let Some(path) = paths.paths().first() {
-                    this.open(path.clone(), cx);
+                // Not under a question: it would be about another file.
+                if this.asks.is_empty() {
+                    this.open_all(paths.paths(), cx);
                 }
             }))
             // Window-wide pointer tracking: drags keep working outside their element.
@@ -136,16 +157,16 @@ impl Render for Player {
             .when(!fullscreen, |d| d.child(self.render_titlebar(window, cx)))
             .child(self.render_stage(cx))
             .when(bar, |d| d.child(self.render_controls(cx)))
-            .when(self.info_open || self.speed_menu, |d| {
+            .when(self.info_open || self.menu.is_some(), |d| {
                 d.child(kit::dismiss_layer().on_any_mouse_down(cx.listener(|this, _, _, cx| {
                     cx.stop_propagation();
                     this.info_open = false;
-                    this.speed_menu = false;
+                    this.menu = None;
                     cx.notify();
                 })))
             })
-            .when_some(self.render_trim_confirm(cx), |d, dialog| d.child(dialog))
             .when(self.settings_open, |d| d.child(self.settings.clone()))
+            .when_some(self.render_ask(cx), |d, dialog| d.child(dialog))
     }
 }
 
@@ -153,13 +174,26 @@ impl Player {
     /// Per-frame bookkeeping before drawing: freeing replaced frames, whether
     /// the controls are up, and keeping the window title in step.
     fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Frames that were replaced are no longer in the scene being built: free their GPU memory.
-        for image in self.retired.drain(..) {
-            cx.drop_image(image, Some(window));
+        // Frames that were replaced are no longer in the scene being built: free
+        // their GPU memory, but not yet. A key press draws without presenting,
+        // so their upload can still be waiting, and on Linux GPUI panics when a
+        // picture goes before its upload. The scene being built is presented by
+        // the end of the next tick, and the uploads with it; the one after is safe.
+        let retired = std::mem::take(&mut self.retired);
+        if !retired.is_empty() {
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    for image in retired {
+                        cx.drop_image(image, Some(window));
+                    }
+                });
+            });
         }
         self.image_painted = self.image.is_some();
+        self.engine.painted();
 
         self.keep_chrome(window, cx);
+        self.narrow = window.viewport_size().width < theme::fs(660.);
 
         let title = if self.title.is_empty() { SharedString::from("Reel") } else { self.title.clone() };
         if title != self.window_title {

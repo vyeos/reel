@@ -34,6 +34,11 @@ pub fn crop_handle_edge() -> Hsla {
     rgba(0x0b0c0fcc).into()
 }
 
+/// Behind each line of subtitles, so white text reads on any picture.
+pub fn subtitle_backing() -> Hsla {
+    black().opacity(0.6)
+}
+
 /// Around a slider's white knob, so it stands out on a light island too.
 pub fn knob_edge() -> Hsla {
     black().opacity(0.3)

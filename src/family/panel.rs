@@ -1,19 +1,26 @@
 //! The Settings window (the look, the app's own settings, the shortcuts and
 //! updates) and the title bar's update button.
 //!
-//! [`Settings`] owns the theme and the update check. The app keeps one, draws
-//! it over its window while it's open, and closes it on [`Closed`]. An app with
-//! settings of its own hands over a view for them ([`Settings::set_app_page`]),
-//! built from [`row`]s so it matches.
+//! [`Settings`] owns the theme and the update check. There is one for all of
+//! an app's windows ([`Settings::shared`]): each draws it over its content
+//! while it's open there, and closes it on a [`Closed`] with its own id. An app
+//! with settings of its own hands over a view for them
+//! ([`Settings::set_app_page`]), built from [`row`]s so it matches.
+//!
+//! While it's open it has the keys ([`super::focus::keep`]), and the arrows
+//! scroll its page. The app gives the window's root the key context "Settings"
+//! instead of its own meanwhile, and binds there only what still works: Esc,
+//! the key for Settings and `?`.
 
 use std::time::Duration;
 
 use gpui::{prelude::*, *};
 
-use super::AppInfo;
+use super::{AppInfo, quit};
 use super::file::{self, Bars, Choice, Corners, DARK, Edit, LIGHT, State, Theme};
 use super::fonts::{FontEvent, FontList};
 use super::kit::{self, Kind, button, heading, icon, icon_button, keys, segment, segments, tip, toggle};
+use super::focus::{control, ring};
 use super::look::{self as theme, fs, r};
 use super::update::{self, Install, Prepared, Version};
 
@@ -45,8 +52,11 @@ pub enum UpdateState {
     Failed(SharedString),
 }
 
-/// Sent when the window asks to be closed (its close button, or a click outside).
-pub struct Closed;
+/// Sent when Settings asks to be closed (its close button, or a click outside)
+/// in one of the app's windows.
+pub struct Closed {
+    pub window: WindowId,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -89,11 +99,27 @@ pub struct Settings {
 
 impl EventEmitter<Closed> for Settings {}
 
+/// The one of [`Settings::shared`].
+struct Shared(Entity<Settings>);
+
+impl Global for Shared {}
+
 impl Settings {
+    /// The app's Settings, the same for all of its windows. The first call
+    /// makes it; nothing of `shortcuts` is used after that.
+    pub fn shared(app: &'static AppInfo, shortcuts: fn() -> Shortcuts, cx: &mut App) -> Entity<Self> {
+        if let Some(shared) = cx.try_global::<Shared>() {
+            return shared.0.clone();
+        }
+        let settings = cx.new(|cx| Self::new(app, shortcuts(), cx));
+        cx.set_global(Shared(settings.clone()));
+        settings
+    }
+
     /// Reads the theme before the first frame, so the window never opens in
     /// the wrong look, then starts watching the file and, in release builds,
     /// looking for updates.
-    pub fn new(app: &'static AppInfo, shortcuts: Shortcuts, cx: &mut Context<Self>) -> Self {
+    fn new(app: &'static AppInfo, shortcuts: Shortcuts, cx: &mut Context<Self>) -> Self {
         let state = State::load(app.slug);
         theme::set(&state.theme, app.accent, cx);
         cx.background_executor().spawn(async move { update::clean_up(app) }).detach();
@@ -384,18 +410,30 @@ impl Settings {
                 self.update = UpdateState::Installing;
                 cx.notify();
                 self.work = Some(cx.spawn(async move |this, cx| {
-                    let applied = cx.background_executor().spawn(async move { update::apply(app, &prepared) }).await;
-                    match applied {
+                    let bg = cx.background_executor().clone();
+                    let set = |state: UpdateState, cx: &mut AsyncApp| {
+                        this.update(cx, |s, cx| {
+                            s.update = state;
+                            cx.notify();
+                        })
+                        .ok();
+                    };
+                    let ready = prepared.clone();
+                    let staged = match bg.spawn(async move { update::stage(app, &ready) }).await {
+                        Ok(staged) => staged,
+                        Err(err) => return set(UpdateState::Failed(format!("{err:#}").into()), cx),
+                    };
+                    // Unsaved work first: nothing is replaced until every window agrees.
+                    let Ok(agreed) = cx.update(quit::may_leave) else { return };
+                    if !agreed.await {
+                        bg.spawn(async move { drop(staged) }).detach();
+                        return set(UpdateState::Ready(prepared), cx);
+                    }
+                    match bg.spawn(async move { staged.finish() }).await {
                         Ok(()) => {
                             cx.update(|cx| cx.quit()).ok();
                         }
-                        Err(err) => {
-                            this.update(cx, |s, cx| {
-                                s.update = UpdateState::Failed(format!("{err:#}").into());
-                                cx.notify();
-                            })
-                            .ok();
-                        }
+                        Err(err) => set(UpdateState::Failed(format!("{err:#}").into()), cx),
                     }
                 }));
             }
@@ -479,8 +517,7 @@ impl Settings {
 
         let swatch = |i: usize, name: String, color: Option<u32>, cx: &mut Context<Self>| {
             let on = t.accent == color;
-            div()
-                .id(("accent", i))
+            control(div().id(("accent", i)), |s| s.border_color(theme::accent()))
                 .size(px(26.))
                 .flex()
                 .items_center()
@@ -511,15 +548,34 @@ impl Settings {
             .child(row("Controls", None, false, self.choice::<Bars>("bars", t.bars, cx)))
             .child(self.font_row("font", "Font", &t.font, theme::ui_font(), window, cx))
             .child(self.font_row("mono_font", "Font for numbers and keys", &t.mono_font, theme::mono_font(), window, cx))
+            .child(row("Text size", None, false, self.text_size(cx)))
             .child(row(
                 "Theme file",
-                Some("Text size and any color".into()),
+                Some("For any other color".into()),
                 false,
                 button("theme-file", "Show file", Kind::Plain, true).on_click(cx.listener(|s, _, _, cx| s.show_file(cx))),
             ))
             .when_some(self.error.clone(), |d, error| {
                 d.child(div().pt(px(6.)).text_size(fs(12.)).text_color(theme::danger()).child(error))
             })
+    }
+
+    /// Smaller, the size now, larger.
+    fn text_size(&self, cx: &mut Context<Self>) -> Div {
+        let now = self.state.theme.text_size;
+        let step = |id: &'static str, glyph: &'static str, about: &'static str, by: i32, cx: &mut Context<Self>| {
+            let to = now.saturating_add_signed(by).clamp(*file::TEXT_SIZES.start(), *file::TEXT_SIZES.end());
+            icon_button(id, glyph, false, to != now)
+                .tooltip(tip(about, None))
+                .when(to != now, |d| d.on_click(cx.listener(move |s, _, _, cx| s.set(&[("text_size", to.to_string())], cx))))
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(step("text-smaller", "minus", "Smaller", -5, cx))
+            .child(div().w(px(52.)).text_center().font_family(theme::mono_font()).child(format!("{now}%")))
+            .child(step("text-larger", "plus", "Larger", 5, cx))
     }
 
     /// A font: a button with its name in its own letters, which opens the list.
@@ -537,8 +593,7 @@ impl Settings {
         let about = missing.then(|| format!("{chosen} isn't installed").into());
         let list = self.fonts_in(window, cx).filter(|f| f.0 == key).map(|f| f.1.clone());
         let open = list.is_some();
-        let control = div()
-            .id(key)
+        let button = control(div().id(key), |s| s.border_2().border_color(theme::accent()).pl(px(11.)).pr(px(8.)))
             .w(px(230.))
             .h(px(30.))
             .pl(px(12.))
@@ -555,12 +610,12 @@ impl Settings {
             .child(kit::one_line(used.clone()).flex_1().font_family(used))
             .child(icon("down", 12., theme::text_faint()))
             .on_click(cx.listener(move |s, _, window, cx| s.open_fonts(key, window, cx)));
-        let control = div()
+        let button = div()
             .relative()
-            .child(control)
+            .child(button)
             // Upward: the fonts are near the bottom, where there is no room for it.
             .children(list.map(|list| kit::popover(Corner::TopRight, Corner::BottomRight, list)));
-        row(name, about, false, control)
+        row(name, about, false, button)
     }
 
     /// The list of fonts, in the window it was opened in: Leaf shows the same
@@ -680,6 +735,10 @@ impl Settings {
             )
     }
 
+    fn closed(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(Closed { window: window.window_handle().window_id() });
+    }
+
     fn changed(&self) -> bool {
         if self.only_here { self.state.own } else { self.state.theme != Theme::default() }
     }
@@ -708,8 +767,7 @@ impl Render for Settings {
             .border_color(theme::border())
             .children(pages.into_iter().enumerate().map(|(i, (to, name, glyph))| {
                 let on = to == page;
-                div()
-                    .id(("page", i))
+                control(div().id(("page", i)), ring(0., 10.))
                     .h(px(34.))
                     .px(px(10.))
                     .flex()
@@ -764,9 +822,12 @@ impl Render for Settings {
             .child(
                 icon_button("settings-close", "close", false, true)
                     .tooltip(tip("Close", Some("Esc")))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
+                    .on_click(cx.listener(Self::closed)),
             );
 
+        let scroll = window.use_keyed_state(("settings-scroll", page as usize), cx, |_, _| ScrollHandle::new());
+        let scroll = scroll.read(cx).clone();
+        let scrolled = scroll.clone();
         let content = match page {
             Page::Look => self.render_look(window, cx),
             Page::App => div().children(self.app_page.as_ref().map(|p| p.2.clone())),
@@ -780,12 +841,18 @@ impl Render for Settings {
                 .id("settings-window")
                 .flex_row()
                 .w(px(660.))
-                .h(px(440.))
+                .h(px(492.))
                 .max_w_full()
                 .max_h_full()
                 .rounded(r(16.))
                 .overflow_hidden()
                 .on_click(|_, _, cx| cx.stop_propagation())
+                .on_key_down(move |event, window, cx| {
+                    if scroll_by_key(&scroll, &event.keystroke) {
+                        cx.stop_propagation();
+                        window.refresh();
+                    }
+                })
                 .child(sidebar)
                 .child(
                     div().flex_1().min_w_0().h_full().flex().flex_col().child(head).child(
@@ -794,13 +861,14 @@ impl Render for Settings {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
+                            .track_scroll(&scrolled)
                             .px(px(22.))
                             .pb(px(18.))
                             .child(content),
                     ),
                 ),
         )
-        .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)))
+        .on_click(cx.listener(Self::closed))
         .children(fonts.map(|list| {
             kit::dismiss_layer().on_any_mouse_down(move |_, window, cx| {
                 cx.stop_propagation();
@@ -808,4 +876,24 @@ impl Render for Settings {
             })
         }))
     }
+}
+
+/// The arrows, Page Up and Down, Home and End on a page longer than the window.
+fn scroll_by_key(scroll: &ScrollHandle, stroke: &Keystroke) -> bool {
+    if stroke.modifiers.modified() {
+        return false;
+    }
+    let (at, longest) = (scroll.offset().y, scroll.max_offset().height);
+    let page = scroll.bounds().size.height - px(40.);
+    let to = match stroke.key.as_str() {
+        "up" => at + px(48.),
+        "down" => at - px(48.),
+        "pageup" => at + page,
+        "pagedown" => at - page,
+        "home" => px(0.),
+        "end" => -longest,
+        _ => return false,
+    };
+    scroll.set_offset(point(scroll.offset().x, to.max(-longest).min(px(0.))));
+    true
 }

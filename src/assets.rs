@@ -12,16 +12,23 @@ pub const LOGO: &str = "brand/logo.png";
 
 const BRAND: &[(&str, &[u8])] = &[(LOGO, include_bytes!(concat!(env!("OUT_DIR"), "/icon-512.png")))];
 
+/// Icons only Reel has.
+const OWN_ICONS: &[(&str, &[u8])] = &[
+    ("icons/file-next.svg", include_bytes!("../assets/icons/file-next.svg")),
+    ("icons/file-prev.svg", include_bytes!("../assets/icons/file-prev.svg")),
+];
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(ICONS.iter().chain(BRAND).find(|(p, _)| *p == path).map(|(_, bytes)| Cow::Borrowed(*bytes)))
+        Ok(ICONS.iter().chain(OWN_ICONS).chain(BRAND).find(|(p, _)| *p == path).map(|(_, bytes)| Cow::Borrowed(*bytes)))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         Ok(ICONS
             .iter()
+            .chain(OWN_ICONS)
             .chain(BRAND)
             .filter(|(p, _)| p.starts_with(path))
             .map(|(p, _)| SharedString::from(*p))

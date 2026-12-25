@@ -7,13 +7,14 @@ use super::measure;
 use crate::family::kit::mono;
 use crate::player::{Drag, Player};
 use crate::theme::{self, SEEK_H, mono_width, r};
-use crate::times::format_time;
 
 impl Player {
     pub(super) fn render_seek_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (now, length) = (self.exact(self.position()), self.exact(self.snap.duration));
-        // As wide as the length, so the bar stays put while the time runs.
-        let width = mono_width(length.chars().count().max(now.chars().count()), 11.5);
+        let (now, length) = (self.clock(self.position()), self.clock(self.snap.duration));
+        // As wide as the length to the frame, so the bar stays put while the
+        // time runs, and when a pause brings the frames.
+        let widest = self.exact(self.snap.duration).chars().count();
+        let width = mono_width(widest.max(now.chars().count()), 11.5);
         let time = |text: String| mono(11.5).flex_none().w(width).child(text);
         div()
             .h(px(SEEK_H))
@@ -118,7 +119,7 @@ impl Player {
                     .bg(theme::elevated())
                     .border_1()
                     .border_color(theme::border_strong())
-                    .child(format_time(h as f64 * duration, duration));
+                    .child(self.clock(h as f64 * duration));
                 let around = div().absolute().bottom(px(SEEK_H)).left(relative(h)).ml(px(-50.)).w(px(100.));
                 d.child(around.flex().justify_center().child(time))
             })

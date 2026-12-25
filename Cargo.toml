@@ -6,8 +6,16 @@ description = "Reel: a minimal, fast video player"
 license = "MIT"
 repository = "https://github.com/vyeos/reel"
 
+# Plays files with the real engine. macOS only does that on the main thread, which
+# ordinary tests don't run on.
+[[test]]
+name = "engine"
+harness = false
+
 [dependencies]
 anyhow = "1"
+# Copying a frame (src/clipboard.rs): GPUI's clipboard has only text on Linux.
+arboard = { version = "3.6", features = ["wayland-data-control"] }
 flume = { version = "0.11", default-features = false, features = ["async"] }
 gpui = "0.2.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -15,6 +23,10 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = "0.6"
 # Checks downloaded updates against the release's SHA256SUMS (src/family/update.rs).
 sha2 = "0.10"
+# Subtitles that MKV files store compressed (src/media/mkv.rs).
+miniz_oxide = "0.8"
+# A trimmed file's original goes to the Recycle Bin or Trash (src/replace.rs).
+trash = "5.4.2"
 # The text box (src/family/input.rs).
 unicode-segmentation = "1"
 
@@ -22,6 +34,7 @@ unicode-segmentation = "1"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D11",
@@ -29,6 +42,10 @@ windows = { version = "0.61", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    # Keeping the screen on (src/awake.rs).
+    "Win32_System_Power",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
     "Win32_System_Variant",
 ] }
 windows-core = "0.61"
@@ -36,10 +53,11 @@ windows-core = "0.61"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSString", "NSURL", "NSValue", "NSObject"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSProcessInfo", "NSString", "NSURL", "NSValue", "NSObject"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
-objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-media", "objc2-core-video", "objc2-core-foundation", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVAsset", "AVAnimation"] }
-objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-media", "objc2-core-video", "objc2-core-foundation", "objc2-core-audio-types", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVPlayerItemTrack", "AVAsset", "AVAssetTrack", "AVAssetReader", "AVAssetReaderOutput", "AVAssetWriter", "AVAssetWriterInput", "AVMediaFormat", "AVMediaSelection", "AVMediaSelectionGroup", "AVVideoSettings", "AVAnimation"] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "objc2", "objc2-core-audio-types", "objc2-core-video", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "CMTimeRange"] }
 objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVPixelBuffer", "CVImageBuffer", "CVBuffer", "CVReturn", "CVPixelFormatDescription"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFString", "CFDictionary", "CFNumber"] }
 
@@ -47,6 +65,8 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
+# Keeping the screen on (src/awake.rs), with the version GPUI's file dialogs use.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [build-dependencies]
 # Rasterise the logo SVGs into the app icon (see build.rs).

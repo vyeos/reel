@@ -15,9 +15,9 @@ macro_rules! icons {
 
 icons!(
     "actual-size", "alert", "back", "camera", "check", "close", "crop", "down", "fit", "flip-h",
-    "flip-v", "folder", "forward", "fullscreen-exit", "fullscreen", "keyboard", "look", "more", "next",
+    "flip-v", "folder", "forward", "fullscreen-exit", "fullscreen", "keyboard", "look", "minus", "more", "next",
     "page-text", "pause", "play", "plus", "prev", "redo", "rotate-ccw", "rotate", "scissors", "search",
-    "settings", "sidebar", "speed", "swap", "undo", "up", "update", "view", "volume-low", "volume-off",
+    "settings", "sidebar", "skip-back", "skip-forward", "speed", "subtitles", "swap", "undo", "up", "update", "view", "volume-low", "volume-off",
     "volume", "win-max", "win-min", "win-restore", "zoom-in", "zoom-out",
 );
 

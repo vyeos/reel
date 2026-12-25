@@ -13,16 +13,20 @@ A minimal, fast video player for the desktop, written in Rust with
 
 | Feature | Details |
 | --- | --- |
-| Open | File picker, drag and drop, `reel clip.mp4`, Open with |
-| Playback | Play/pause, seek by a step you pick in Settings (5, 10, 15 or 30 s), frame step, scrubbing with the time under the pointer. Times read to the frame (`m:ss:ff`; hundredths on macOS, which doesn't report a frame rate yet) |
+| Open | File picker, drag and drop, `reel clip.mp4`, Open with. A file opened while Reel runs plays in the window in front; start Reel again for a second window |
+| Playback | Play/pause, seek by a step you pick in Settings (5, 10, 15 or 30 s), frame step, scrubbing with the time under the pointer. Times read to the frame (`m:ss:ff`) while paused or marking a clip |
+| Resume | Files of 5 minutes and up go on where you stopped, with **Start over** one click (`Home`) away. Can be turned off in Settings. The volume is remembered too |
+| Folder | Next and previous file in the folder (`N` / `P`) |
+| Subtitles and sound | Choose among the file's sound tracks and subtitles, or load an `.srt`: drop it on the window, pick it, or name it like the video. `S` steps through the subtitles |
 | Speed | 0.25× to 3× |
-| View | Controls that get out of the way while a video plays, full screen (`F` or `F11`; `Esc` leaves it), rotate in 90° steps |
-| Crop | Drag a frame on the picture or pick an aspect ratio (`Shift C`), then Apply. Kept in saved clips, trims and frames. Windows only for now |
-| Frames | Save the frame on screen as a PNG (`Shift S`, or the camera button), turned and cropped as shown. On Windows it's taken at the video's own size |
+| View | Controls that get out of the way while a video plays, full screen (`F` or `F11`; `Esc` leaves it), a right-click menu, rotate in 90° steps |
+| Crop | Drag a frame on the picture or pick an aspect ratio (`Shift C`), then Apply. Kept in saved clips, trims and frames |
+| Frames | Copy the frame on screen (`Ctrl C`) to paste it into notes or a message, or save it as a PNG (`Shift S`, or the camera button), turned and cropped as shown, at the video's own size |
 | Audio | Volume (shown as a number beside its slider), mute, mouse-wheel volume |
-| Clips | Mark a start and end (`I` / `O`, or drag the marks on the seek bar), then save that part as a new MP4 or trim the file down to it. Cuts are frame-exact, and the clip keeps the rotation and crop you set. Windows only for now |
+| Clips | Mark a start and end (`I` / `O`, or drag the marks on the seek bar), then save that part as a new file or trim the file down to it. **Exact** cuts on the marked frames and keeps the rotation and crop you set; **Fast** copies without encoding, starting on the whole picture before the mark. A trimmed file's original goes to the Recycle Bin (Trash), and Reel asks before it replaces anything |
+| Screen | Stays on while a video plays, and may go off again once it is paused or over |
 | Shortcuts | Press `?` in the app for the full list |
-| Look | Dark or light, the accent, the fonts, the corners, and the controls on a floating island or one bar (`Ctrl ,`), for Still, Reel and Leaf together or just this one. One [theme file](docs/DESIGN.md#the-theme-file) holds it all, with any color and text size |
+| Look | Dark or light, the accent, the fonts, the text size, the corners, and the controls on a floating island or one bar (`Ctrl ,`), for Still, Reel and Leaf together or just this one. One [theme file](docs/DESIGN.md#the-theme-file) holds it all, with any other color |
 | Updates | Looks for a new release when it starts and every six hours, downloads it in the background, and installs it when you click **Update** in the title bar. Can be turned off in Settings |
 
 On macOS, Ctrl is ⌘. Full screen, shortcuts and Settings use the same keys in
@@ -66,9 +70,16 @@ install skips this).
 
 **Formats.** Whatever the system can decode. Windows plays MP4, MKV, MOV, AVI
 and WMV out of the box; HEVC, VP9 and AV1 need their free extensions from the
-Microsoft Store. macOS plays MP4, MOV and M4V. On Linux, install
-`gstreamer1.0-libav` (Fedora: `gstreamer1-plugin-libav`) for the widest
-support.
+Microsoft Store. macOS plays MP4, MOV and M4V. On Linux it depends on the
+GStreamer plugins that are installed. The packages above ask for the ones that
+play most files and save clips; if yours were left out, install
+`gstreamer1.0-plugins-good`, `-bad`, `-ugly` and `gstreamer1.0-libav` (Fedora:
+`gstreamer1-plugins-good`, `gstreamer1-plugins-bad-free`,
+`gstreamer1-plugin-openh264` and `gstreamer1-plugin-libav`).
+
+**Clips.** An exact clip is encoded anew as an MP4 (H.264 and AAC) and works for
+any file that plays. A fast one is copied as it is, from MP4, MOV, MKV and WebM
+files. Every clip is opened again and checked before it gets its name.
 
 ## Build
 
@@ -82,8 +93,8 @@ X11/Wayland ones; see [`release.yml`](.github/workflows/release.yml).
 
 ## Status
 
-Windows is the platform Reel is developed and tested on. The macOS and Linux
-backends build in CI but haven't had much real-world use yet; issues welcome.
+Every feature works on Windows, macOS and Linux, and CI plays, seeks and saves
+clips on all three. Windows has had the most real-world use; issues welcome.
 
 [DESIGN.md](docs/DESIGN.md) has the design rules and
 [RELEASE.md](docs/RELEASE.md) how releases are built.
