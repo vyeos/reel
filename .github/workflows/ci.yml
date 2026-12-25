@@ -8,6 +8,11 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a pull request stops the run for the one before. Runs on main all finish.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   build:
     strategy:
@@ -20,6 +25,7 @@ jobs:
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
+        timeout-minutes: 5 # takes under one, unless the package mirror crawls
         run: |
           sudo apt-get update
           # The runner image ships LLVM's libunwind-14-dev, which conflicts with the
