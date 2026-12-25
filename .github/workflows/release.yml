@@ -3,9 +3,10 @@
 # push origin v0.1.0), or by hand from the Actions tab, which builds and tests
 # everything and keeps the files as workflow artifacts without publishing.
 #
-# It also runs on main when Cargo.toml or Cargo.lock changes, as a version bump
-# does, without publishing. A tag can only read caches saved on main, so that run
-# is what spares the release from building every dependency again.
+# It also runs on main when Cargo.toml, Cargo.lock or this file changes, as a
+# version bump does, without publishing. A tag on that commit then publishes the
+# files of that run. On any other commit it builds them itself, and starts from
+# the caches saved on main, the only ones a tag can read.
 #
 # Release files (scripts/install.ps1, scripts/install.sh and the README link to
 # these names, so keep them in step):
@@ -23,7 +24,7 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: [Cargo.toml, Cargo.lock] # not looked at for tags
+    paths: [Cargo.toml, Cargo.lock, .github/workflows/release.yml] # not looked at for tags
     tags: ["v*"]
   workflow_dispatch:
 
@@ -33,9 +34,39 @@ env:
 
 permissions:
   contents: write
+  actions: read # the files of a run on main
 
 jobs:
+  # A tag on a commit that was built on main publishes those files, the ones that
+  # could be tried before, instead of building them again.
+  find:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.find.outputs.run }} # empty: build here
+    steps:
+      - name: Look for a finished build of this commit
+        id: find
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # No answer counts as no build: then it is built here.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=main&head_sha=$GITHUB_SHA&status=success" \
+            --jq '.workflow_runs[].id') || runs=
+          for run in $runs; do
+            kept=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" \
+              --jq '[.artifacts[] | select(.expired | not) | .name] | unique | join(" ")') || kept=
+            if [ "$kept" = "linux macos windows" ]; then
+              echo "Publishing the files of $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "run=$run" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No finished build of this commit on main: building it here." | tee -a "$GITHUB_STEP_SUMMARY"
+
   windows:
+    needs: find
+    if: needs.find.outputs.run == ''
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -97,6 +128,8 @@ jobs:
             dist/reel-windows-x64.zip
 
   linux:
+    needs: find
+    if: needs.find.outputs.run == ''
     runs-on: ubuntu-22.04 # older glibc, so the binary runs on more distributions
     steps:
       - uses: actions/checkout@v4
@@ -165,6 +198,8 @@ jobs:
             dist/reel-linux-x64.tar.gz
 
   macos:
+    needs: find
+    if: needs.find.outputs.run == ''
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -206,14 +241,20 @@ jobs:
           path: dist/reel-macos.dmg
 
   release:
-    needs: [windows, linux, macos]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [find, windows, linux, macos]
+    # The three are skipped when there are files to publish already.
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.find.result == 'success' &&
+      (needs.find.outputs.run != '' ||
+      (needs.windows.result == 'success' && needs.linux.result == 'success' && needs.macos.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+          run-id: ${{ needs.find.outputs.run || github.run_id }}
+          github-token: ${{ needs.find.outputs.run && github.token }} # only for another run's
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
