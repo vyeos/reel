@@ -232,6 +232,9 @@ rotation, crop and the subtitles chosen are not remembered.
 **The picture** runs to the window's edges, under the island: it isn't fitted
 above it, since the island goes away. With one bar it has what the bar leaves.
 
+**The screen** stays on while a video plays (`src/awake.rs`), and not for a file
+that is only sound, nor once the video is paused or over. There is no setting for it.
+
 **When the controls hide.** Only what floats over the picture hides: the island
 in a window, and in full screen the controls and the title with them, on
 islands or on two bars. One bar in a window never does.
@@ -247,7 +250,7 @@ islands or on two bars. One bar in a window never does.
   show.
 
 **Right click** on the picture opens a menu with what the controls do, for when
-they are hidden, and with Load subtitles… and Show in folder.
+they are hidden, and with Copy frame (`Ctrl C`), Load subtitles… and Show in folder.
 
 **Windows.** A file opened from elsewhere while Reel runs plays in the window in
 front: two videos at once would talk over each other. Starting Reel by itself

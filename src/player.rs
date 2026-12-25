@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{prelude::*, *};
 
+use crate::awake::Awake;
 use crate::clip;
+use crate::clipboard;
 use crate::crop::{self, Aspect, Handle, Rect, Region};
 use crate::engine::{self, Command, CommandSender, Engine, Snapshot, Status};
 use crate::family::panel::{Closed, Page, Settings};
@@ -115,6 +117,8 @@ pub struct Player {
     /// [`Player::let_go`]).
     pub(crate) retired: Vec<Arc<RenderImage>>,
 
+    /// Keeps the screen on while there is something to watch.
+    awake: Awake,
     pub(crate) rate: f64,
     pub(crate) volume: f64,
     pub(crate) muted: bool,
@@ -262,6 +266,7 @@ impl Player {
             image: None,
             image_painted: false,
             retired: Vec::new(),
+            awake: Awake::default(),
             rate: 1.0,
             volume,
             muted,
@@ -344,6 +349,7 @@ impl Player {
         let now_ready = !self.ready() && matches!(snap.status, Status::Ready);
         let trouble = snap.subtitle_error.clone().filter(|e| self.snap.subtitle_error.as_ref() != Some(e));
         self.snap = snap;
+        self.awake.set(self.playing() && self.snap.has_video);
         if finished_playing {
             self.reveal_chrome(cx);
         }
@@ -880,29 +886,55 @@ impl Player {
         self.ready() && self.snap.has_video && self.source.is_some()
     }
 
-    /// Saves the frame on screen as a PNG. The frame is taken at the moment of
-    /// asking, at the video's own size where the engine can provide it, and
-    /// turned the way it is shown; then the save dialog asks where.
-    pub(crate) fn save_frame(&mut self, cx: &mut Context<Self>) {
-        let Some(source) = self.source.clone().filter(|_| self.frame_available()) else { return };
+    /// Takes the frame on screen at the moment of asking, at the video's own size
+    /// where the engine can provide it, and turned the way it is shown.
+    fn take_picture(&self) -> impl Future<Output = Option<Picture>> + use<> {
         let (reply, answer) = flume::bounded(1);
         self.engine.send(Command::Capture(reply));
         let shown = self.image.clone();
-        let suggested = frame_path(&source, &self.exact(self.position()));
-
-        cx.spawn(async move |this, cx| {
+        async move {
             // Full size from the engine, or else the (smaller) frame on screen.
-            let pixels = match answer.recv_async().await {
-                Ok(frame) => Some((frame.width, frame.height, frame.data)),
+            match answer.recv_async().await {
+                Ok(frame) => Some(Picture { width: frame.width, height: frame.height, bgra: frame.data }),
                 Err(_) => shown.and_then(|image| {
                     let size = image.size(0);
-                    let bytes = image.as_bytes(0)?.to_vec();
-                    Some((size.width.0 as u32, size.height.0 as u32, bytes))
+                    let bgra = image.as_bytes(0)?.to_vec();
+                    Some(Picture { width: size.width.0 as u32, height: size.height.0 as u32, bgra })
                 }),
-            };
-            this.update(cx, |player, cx| match pixels {
-                Some((width, height, bgra)) => player.ask_frame_name(suggested, Picture { width, height, bgra }, cx),
+            }
+        }
+    }
+
+    /// Saves the frame on screen as a PNG; the save dialog asks where.
+    pub(crate) fn save_frame(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = self.source.clone().filter(|_| self.frame_available()) else { return };
+        let suggested = frame_path(&source, &self.exact(self.position()));
+        let picture = self.take_picture();
+        cx.spawn(async move |this, cx| {
+            let picture = picture.await;
+            this.update(cx, |player, cx| match picture {
+                Some(picture) => player.ask_frame_name(suggested, picture, cx),
                 None => player.show_error("No frame to save yet", cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Copies the frame on screen, to paste into notes or a message.
+    pub(crate) fn copy_frame(&mut self, cx: &mut Context<Self>) {
+        if !self.frame_available() {
+            return;
+        }
+        let picture = self.take_picture();
+        cx.spawn(async move |this, cx| {
+            let result = match picture.await {
+                Some(picture) => cx.background_executor().spawn(async move { clipboard::copy(picture) }).await,
+                None => Err("No frame to copy yet".into()),
+            };
+            this.update(cx, |player, cx| match result {
+                Ok(()) => player.show_osd("Copied the frame", cx),
+                Err(message) => player.show_error(message, cx),
             })
             .ok();
         })

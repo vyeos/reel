@@ -35,6 +35,7 @@ actions!(
         TrimFile,
         Confirm,
         SaveFrame,
+        CopyFrame,
         ToggleCrop,
         ApplyCrop,
         CycleAspect,
@@ -48,6 +49,7 @@ actions!(
 
 pub const OPEN_KEYS: &str = if cfg!(target_os = "macos") { "Cmd O" } else { "Ctrl O" };
 pub const SAVE_KEYS: &str = if cfg!(target_os = "macos") { "Cmd S" } else { "Ctrl S" };
+pub const COPY_KEYS: &str = if cfg!(target_os = "macos") { "Cmd C" } else { "Ctrl C" };
 pub const TRIM_KEYS: &str = if cfg!(target_os = "macos") { "Cmd T" } else { "Ctrl T" };
 pub const CLOSE_KEYS: &str = if cfg!(target_os = "macos") { "Cmd W" } else { "Ctrl W" };
 pub const SETTINGS_KEYS: &str = if cfg!(target_os = "macos") { "Cmd ," } else { "Ctrl ," };
@@ -80,6 +82,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("F / F11", "Full screen"),
             ("R / Shift R", "Rotate"),
             ("Shift S", "Save frame as image"),
+            (COPY_KEYS, "Copy frame"),
             (OPEN_KEYS, "Open file"),
             ("?", "Shortcuts"),
             (SETTINGS_KEYS, "Settings"),
@@ -142,6 +145,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("p", PreviousFile, ctx),
         KeyBinding::new("s", NextSubtitles, ctx),
         KeyBinding::new("shift-s", SaveFrame, ctx),
+        KeyBinding::new("secondary-c", CopyFrame, ctx),
         KeyBinding::new("shift-c", ToggleCrop, ctx),
         // While cropping (the same keys as Still's crop).
         KeyBinding::new("enter", ApplyCrop, Some("Crop")),

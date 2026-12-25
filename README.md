@@ -21,9 +21,10 @@ A minimal, fast video player for the desktop, written in Rust with
 | Speed | 0.25× to 3× |
 | View | Controls that get out of the way while a video plays, full screen (`F` or `F11`; `Esc` leaves it), a right-click menu, rotate in 90° steps |
 | Crop | Drag a frame on the picture or pick an aspect ratio (`Shift C`), then Apply. Kept in saved clips, trims and frames |
-| Frames | Save the frame on screen as a PNG (`Shift S`, or the camera button), turned and cropped as shown, at the video's own size |
+| Frames | Copy the frame on screen (`Ctrl C`) to paste it into notes or a message, or save it as a PNG (`Shift S`, or the camera button), turned and cropped as shown, at the video's own size |
 | Audio | Volume (shown as a number beside its slider), mute, mouse-wheel volume |
 | Clips | Mark a start and end (`I` / `O`, or drag the marks on the seek bar), then save that part as a new file or trim the file down to it. **Exact** cuts on the marked frames and keeps the rotation and crop you set; **Fast** copies without encoding, starting on the whole picture before the mark. A trimmed file's original goes to the Recycle Bin (Trash), and Reel asks before it replaces anything |
+| Screen | Stays on while a video plays, and may go off again once it is paused or over |
 | Shortcuts | Press `?` in the app for the full list |
 | Look | Dark or light, the accent, the fonts, the text size, the corners, and the controls on a floating island or one bar (`Ctrl ,`), for Still, Reel and Leaf together or just this one. One [theme file](docs/DESIGN.md#the-theme-file) holds it all, with any other color |
 | Updates | Looks for a new release when it starts and every six hours, downloads it in the background, and installs it when you click **Update** in the title bar. Can be turned off in Settings |

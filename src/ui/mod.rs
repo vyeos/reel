@@ -86,6 +86,7 @@ impl Render for Player {
             .on_action(cx.listener(|this, _: &TrimFile, _, cx| this.trim_file(cx)))
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.answer(Answer::First, cx)))
             .on_action(cx.listener(|this, _: &SaveFrame, _, cx| this.save_frame(cx)))
+            .on_action(cx.listener(|this, _: &CopyFrame, _, cx| this.copy_frame(cx)))
             .on_action(cx.listener(|this, _: &ToggleCrop, _, cx| this.toggle_crop(cx)))
             .on_action(cx.listener(|this, _: &ApplyCrop, _, cx| this.apply_crop(cx)))
             .on_action(cx.listener(|this, _: &CycleAspect, _, cx| this.cycle_aspect(cx)))

@@ -29,7 +29,7 @@ pub fn with_png_extension(path: PathBuf) -> PathBuf {
     }
 }
 
-/// A frame as the engine hands it out, waiting to be saved.
+/// A frame as the engine hands it out, waiting to be saved or copied.
 pub struct Picture {
     pub width: u32,
     pub height: u32,
@@ -37,14 +37,20 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// Writes a PNG. A file already there is only replaced by a finished one.
-    pub fn write_png(self, path: &Path) -> Result<(), String> {
+    /// The pixels as files and the clipboard take them.
+    pub fn into_rgba(self) -> Vec<u8> {
         let mut pixels = self.bgra;
         for px in pixels.chunks_exact_mut(4) {
             px.swap(0, 2);
         }
+        pixels
+    }
+
+    /// Writes a PNG. A file already there is only replaced by a finished one.
+    pub fn write_png(self, path: &Path) -> Result<(), String> {
+        let (width, height) = (self.width, self.height);
         let image =
-            image::RgbaImage::from_raw(self.width, self.height, pixels).ok_or("The frame couldn't be read.")?;
+            image::RgbaImage::from_raw(width, height, self.into_rgba()).ok_or("The frame couldn't be read.")?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let part = path.with_file_name(format!(".{name}.reel-part"));
         let written = (|| {
