@@ -251,7 +251,7 @@ impl Backend {
                 match msg {
                     Msg::Quit => return,
                     Msg::Cmd(cmd) => self.handle_command(cmd),
-                    Msg::Event(_) | Msg::Nudge => {}
+                    Msg::Event { .. } | Msg::Nudge => {}
                 }
             }
             self.pump_bus();

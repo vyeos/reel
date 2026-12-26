@@ -133,12 +133,18 @@ pub enum Command {
     SetSubtitleTrack(Option<usize>),
     /// Adds a subtitle file to the tracks and shows it.
     AddSubtitles(PathBuf),
+    /// Acts as if the graphics card's decoder had just failed. For the tests: a real
+    /// one can't be made to.
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    LoseGraphics,
 }
 
 #[allow(dead_code)] // `Event` is only sent by the Windows backend.
 pub(crate) enum Msg {
     Cmd(Command),
-    Event(u32),
+    /// What happened, and in which of the engines there have been.
+    Event { engine: u32, event: u32 },
     /// Something the engine asked for on another thread is there.
     Nudge,
     Quit,

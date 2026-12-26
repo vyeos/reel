@@ -52,13 +52,15 @@ pub fn window_root(id: &'static str, home: &FocusHandle, window: &Window) -> Sta
 
 /// The title bar: `left` takes the room there is, `right` stays at the window
 /// controls. Who draws those:
-/// - Windows: we do, as hit-test areas the OS treats as native caption buttons.
+/// - Windows: we do, as hit-test areas the OS treats as native caption buttons
+///   (so the maximize button offers its layouts). The clicks are ours: see
+///   [`system_command`].
 /// - macOS: the system, as traffic lights over our bar (room is left for them).
 /// - Linux: the window manager when it can; otherwise (GNOME on Wayland) we
 ///   draw the buttons and start window moves ourselves.
 ///
-/// `close` runs for our own close button on Linux; on Windows the system
-/// closes the window (see `on_window_should_close`).
+/// `close` runs for our own close button on Linux; on Windows the system is
+/// asked to close the window (see `on_window_should_close`).
 pub fn titlebar(
     window: &Window,
     left: impl IntoElement,
@@ -84,6 +86,10 @@ pub fn titlebar(
             .h_full()
             .occlude()
             .window_control_area(area)
+            .when(cfg!(windows), |d| {
+                d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, _| system_command(window, area))
+            })
             .when(manual, |d| {
                 d.on_click(move |_, window, cx| match area {
                     WindowControlArea::Min => window.minimize_window(),
@@ -149,6 +155,38 @@ pub fn titlebar(
                     .child(caption("cap-close", "close", WindowControlArea::Close)),
             )
         })
+}
+
+/// Does what a caption button is for, the way Windows' own would: it still asks
+/// whether the window may close.
+///
+/// GPUI can do this itself, but goes by where the pointer was when it last heard
+/// of it. A press that comes with the pointer's arrival then counts as one inside
+/// the window, its release as one on the button, and nothing happens. The press
+/// and the release reach the button either way, so the click is made of those, and
+/// taking the press (`stop_propagation`) keeps GPUI from acting on it as well.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn system_command(window: &Window, area: WindowControlArea) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn PostMessageW(hwnd: isize, message: u32, wparam: usize, lparam: isize) -> i32;
+        }
+        const WM_SYSCOMMAND: u32 = 0x0112;
+        let command = match area {
+            WindowControlArea::Min => 0xF020,
+            WindowControlArea::Max if window.is_maximized() => 0xF120,
+            WindowControlArea::Max => 0xF030,
+            WindowControlArea::Close => 0xF060,
+            WindowControlArea::Drag => return,
+        };
+        // `Window` has a method of the same name, for GPUI's own handle.
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
+        unsafe { PostMessageW(handle.hwnd.get(), WM_SYSCOMMAND, command, 0) };
+    }
 }
 
 /// Controls that belong together in the title bar: a small island, or nothing

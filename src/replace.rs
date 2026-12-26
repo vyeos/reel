@@ -151,7 +151,15 @@ impl Disk for Files {
             use trash::macos::{DeleteMethod, TrashContextExtMacos};
             bin.set_delete_method(DeleteMethod::NsFileManager);
         }
-        bin.delete(path).map_err(|err| err.to_string())
+        #[cfg(not(windows))]
+        let done = bin.delete(path);
+        // Windows' Recycle Bin wants a thread that is a single-threaded apartment.
+        // GPUI's background threads, where this runs, belong to the other kind for
+        // good, and there it refuses every file.
+        #[cfg(windows)]
+        let done = std::thread::scope(|threads| threads.spawn(|| bin.delete(path)).join())
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        done.map_err(|err| err.to_string())
     }
 
     fn place(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -408,15 +416,36 @@ mod tests {
         assert_eq!((read(&from), read(&to)), ("new".into(), "old".into()));
     }
 
-    /// The system's own bin, on every system: the file leaves its folder and
-    /// can be found in the bin.
     #[test]
     fn the_real_bin_takes_a_file() {
-        let folder = Folder::new("bin");
-        let name = format!("reel-bin-test-{}.txt", std::process::id());
+        bins("bin", |file| Files.bin(file));
+    }
+
+    /// Trims end on GPUI's background threads, which are Windows' thread pool: another
+    /// kind than the Recycle Bin wants.
+    #[cfg(windows)]
+    #[test]
+    fn the_real_bin_takes_a_file_from_a_background_thread() {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+        bins("bin-background", |file| {
+            let work = || unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+                let done = Files.bin(file);
+                CoUninitialize();
+                done
+            };
+            std::thread::scope(|threads| threads.spawn(work).join()).unwrap()
+        });
+    }
+
+    /// The system's own bin, on every system: the file leaves its folder and
+    /// can be found in the bin.
+    fn bins(folder: &str, bin: impl Fn(&Path) -> Result<(), String>) {
+        let name = format!("reel-{folder}-test-{}.txt", std::process::id());
+        let folder = Folder::new(folder);
         let file = folder.0.join(&name);
         std::fs::write(&file, "original").unwrap();
-        Files.bin(&file).unwrap();
+        bin(&file).unwrap();
         assert!(!file.exists());
 
         #[cfg(not(target_os = "macos"))]

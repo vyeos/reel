@@ -33,6 +33,8 @@ fn main() {
         ("saves frames at full size", captures_at_full_size),
         ("lists and switches tracks, shows subtitles", switches_tracks),
         ("goes where it is told while the sound changes", seeks_while_switching),
+        #[cfg(windows)]
+        ("goes on without the graphics card", survives_the_graphics_card),
         ("lets go of the file", releases_the_file),
         ("rests while paused", rests_while_paused),
         ("makes no frames for a hidden window", stops_for_a_hidden_window),
@@ -390,6 +392,40 @@ fn seeks_while_switching() {
         let position = player.state().position;
         assert!((position - (second as f64 + 0.5) / 30.0).abs() < 0.04, "ended up at {position}");
     }
+}
+
+/// Some graphics cards' decoders give up on a good file. It then goes on with Windows'
+/// own, from the same place, and what is asked for meanwhile is done too.
+#[cfg(windows)]
+fn survives_the_graphics_card() {
+    let dir = Dir::new("engine-graphics");
+    let film = dir.mp4("film.mp4", &sample::full());
+    let player = Player::new();
+    let send = |command| player.engine.send(command);
+    let middle = |n: usize| (n as f64 + 0.5) / 30.0;
+    let opened = player.open_paused(&film).opened;
+    send(Command::SetAudioTrack(1));
+    send(Command::Seek { to: middle(75), fast: false });
+    player.shows(75);
+    send(Command::LoseGraphics);
+    let first = player.frame("the picture again", |_| true);
+    assert_eq!(number(&first), 75, "nothing else is shown on the way");
+    let state = player.until("the position", |s| (s.position - middle(75)).abs() < 0.04);
+    assert!(state.paused && state.status == Status::Ready, "{state:?}");
+    assert_eq!((state.audio_track, state.opened), (1, opened));
+
+    send(Command::LoseGraphics);
+    send(Command::Seek { to: middle(30), fast: false });
+    player.shows(30);
+    send(Command::Play);
+    player.until("under way", |s| s.position > 1.5);
+    send(Command::LoseGraphics);
+    let state = player.until("under way again", |s| s.position > 2.5);
+    assert!(!state.paused);
+    // And the next file opens as ever.
+    player.open_paused(&film);
+    send(Command::Seek { to: middle(10), fast: false });
+    player.shows(10);
 }
 
 /// What trimming needs: once the file is let go of it can be replaced, on Windows too.

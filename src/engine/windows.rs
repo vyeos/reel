@@ -43,6 +43,9 @@ const NO_SOUND_DEVICE: &str = "This computer has nothing to play sound on. Conne
 const SETTLE: Duration = Duration::from_millis(600);
 /// How long the seek to where a file starts may take before it is asked for again.
 const LATE_START: Duration = Duration::from_secs(5);
+/// How long after that seek is done its picture may take. Until then the one from
+/// before is still there, and isn't to be shown.
+const LATE_FIRST: Duration = Duration::from_millis(500);
 /// How long a set-up that has just ended is left alone, so that it can show its frame.
 const BREATHER: Duration = Duration::from_millis(50);
 /// How long after a seek its picture may take.
@@ -56,12 +59,13 @@ const SLOW_SEEK: Duration = Duration::from_millis(150);
 #[implement(IMFMediaEngineNotify)]
 struct Notify {
     tx: Mutex<Sender<Msg>>,
+    engine: u32,
 }
 
 impl IMFMediaEngineNotify_Impl for Notify_Impl {
     fn EventNotify(&self, event: u32, _param1: usize, _param2: u32) -> windows::core::Result<()> {
         if let Ok(tx) = self.tx.lock() {
-            let _ = tx.send(Msg::Event(event));
+            let _ = tx.send(Msg::Event { engine: self.engine, event });
         }
         Ok(())
     }
@@ -109,9 +113,10 @@ struct Targets {
     staging: ID3D11Texture2D,
 }
 
-fn create_engine(manager: &IMFDXGIDeviceManager, tx: Sender<Msg>) -> windows::core::Result<IMFMediaEngineEx> {
+/// `number` comes with everything the engine says, to tell it from one before.
+fn create_engine(manager: &IMFDXGIDeviceManager, tx: Sender<Msg>, number: u32) -> windows::core::Result<IMFMediaEngineEx> {
     unsafe {
-        let notify: IMFMediaEngineNotify = Notify { tx: Mutex::new(tx) }.into();
+        let notify: IMFMediaEngineNotify = Notify { tx: Mutex::new(tx), engine: number }.into();
 
         let mut attributes = None;
         MFCreateAttributes(&mut attributes, 3)?;
@@ -128,16 +133,39 @@ fn create_engine(manager: &IMFDXGIDeviceManager, tx: Sender<Msg>) -> windows::co
     }
 }
 
+/// What pictures are decoded and scaled with.
+struct Graphics {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    manager: IMFDXGIDeviceManager,
+    /// The graphics card, not Windows' own software one.
+    hardware: bool,
+}
+
 /// The graphics card, or Windows' own software one where there is none (a virtual
-/// machine, a remote desktop).
-fn create_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)> {
+/// machine, a remote desktop) or it isn't wanted.
+fn create_graphics(hardware: bool) -> windows::core::Result<Graphics> {
+    let (device, context, hardware) = create_device(hardware)?;
+    // Media Foundation uses the device from its own threads.
+    if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+        let _ = unsafe { mt.SetMultithreadProtected(true) };
+    }
+    let mut token = 0u32;
+    let mut manager = None;
+    unsafe { MFCreateDXGIDeviceManager(&mut token, &mut manager)? };
+    let manager = manager.unwrap();
+    unsafe { manager.ResetDevice(&device, token)? };
+    Ok(Graphics { device, context, manager, hardware })
+}
+
+fn create_device(hardware: bool) -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext, bool)> {
     let ways = [
         (D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT),
         (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT),
         (D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT),
     ];
     let mut result = Ok(());
-    for (driver, flags) in ways {
+    for (driver, flags) in ways.into_iter().skip(usize::from(!hardware)) {
         let (mut device, mut context) = (None, None);
         let created = unsafe {
             D3D11CreateDevice(
@@ -153,7 +181,7 @@ fn create_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)>
             )
         };
         if let (Ok(()), Some(device), Some(context)) = (&created, device, context) {
-            return Ok((device, context));
+            return Ok((device, context, driver == D3D_DRIVER_TYPE_HARDWARE));
         }
         // What is wrong with the graphics card says more than what is wrong with the rest.
         result = result.and(created);
@@ -161,16 +189,31 @@ fn create_device() -> windows::core::Result<(ID3D11Device, ID3D11DeviceContext)>
     Err(result.err().unwrap_or_else(windows::core::Error::from_win32))
 }
 
+/// Where a file goes on after the graphics card failed at it (see [`Backend::fall_back`]).
+struct Resume {
+    at: f64,
+    paused: bool,
+    audio: usize,
+    /// What was asked for meanwhile.
+    commands: Vec<Command>,
+}
+
 struct Backend {
-    /// For the notify callback of engines created after the first (see `release`).
+    /// For the notify callback of engines created after the first (see `renew`).
     tx: Sender<Msg>,
     shared: Arc<Shared>,
     wake: flume::Sender<()>,
-    device: ID3D11Device,
-    context: ID3D11DeviceContext,
+    graphics: Graphics,
     output: Option<IDXGIOutput>,
     engine: IMFMediaEngineEx,
-    manager: IMFDXGIDeviceManager,
+    /// Which engine this is, counting from the first.
+    number: u32,
+    /// The file being opened once more, without the graphics card.
+    resume: Option<Resume>,
+    /// Files the graphics card failed at and Windows' own decoder didn't.
+    let_down: u32,
+    /// The open file is one the graphics card failed at.
+    fell_back: bool,
     targets: Option<Targets>,
 
     loaded: bool,
@@ -194,6 +237,8 @@ struct Backend {
     /// Frames are not to be shown yet: the file is still going to where it starts.
     held: Option<f64>,
     held_since: Instant,
+    /// When the seek to where the file starts was done.
+    landed: Option<Instant>,
     /// Where the last seek went, while nothing else has moved since.
     sought: Option<f64>,
     /// When another sound track was chosen. Media Foundation then sets everything up
@@ -241,37 +286,29 @@ struct Backend {
 impl Backend {
     fn new(tx: Sender<Msg>, shared: Arc<Shared>, wake: flume::Sender<()>) -> windows::core::Result<Self> {
         unsafe {
-            let (device, context) = create_device()?;
+            let graphics = create_graphics(true)?;
 
-            // Media Foundation uses the device from its own threads.
-            if let Ok(mt) = device.cast::<ID3D11Multithread>() {
-                let _ = mt.SetMultithreadProtected(true);
-            }
-
-            let output = device
+            let output = graphics
+                .device
                 .cast::<IDXGIDevice>()
                 .and_then(|d| d.GetAdapter())
                 .and_then(|a| a.EnumOutputs(0))
                 .ok();
 
-            let mut token = 0u32;
-            let mut manager = None;
-            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-            let manager = manager.unwrap();
-            manager.ResetDevice(&device, token)?;
-
-            let engine = create_engine(&manager, tx.clone())?;
+            let engine = create_engine(&graphics.manager, tx.clone(), 0)?;
 
             let nudge = tx.clone();
             Ok(Self {
                 tx,
                 shared,
                 wake,
-                device,
-                context,
+                graphics,
                 output,
                 engine,
-                manager,
+                number: 0,
+                resume: None,
+                let_down: 0,
+                fell_back: false,
                 targets: None,
                 loaded: false,
                 snapshot: Snapshot::default(),
@@ -287,6 +324,7 @@ impl Backend {
                 start_at: None,
                 held: None,
                 held_since: Instant::now(),
+                landed: None,
                 sought: None,
                 switched: None,
                 pictured: false,
@@ -344,7 +382,9 @@ impl Backend {
                 match msg {
                     Msg::Quit => return,
                     Msg::Cmd(cmd) => self.handle_command(cmd),
-                    Msg::Event(event) => self.handle_event(event),
+                    // An engine that was replaced has nothing more to say.
+                    Msg::Event { engine, event } if engine == self.number => self.handle_event(event),
+                    Msg::Event { .. } => {}
                     Msg::Nudge => {}
                 }
             }
@@ -423,11 +463,28 @@ impl Backend {
     /// Asks for a seek, in place of any other.
     fn go(&mut self, to: f64, fast: bool) {
         self.pending_seek = Some((to, fast));
+        // On the way to the start, that is there now. A keyframe may be well before it.
+        (self.held, self.landed) = (self.held.filter(|_| !fast).map(|_| to), None);
         self.detour = None;
         self.hide = false;
     }
 
     fn handle_command(&mut self, cmd: Command) {
+        let needs_file = matches!(
+            cmd,
+            Command::Play
+                | Command::Pause
+                | Command::Seek { .. }
+                | Command::SeekBy(_)
+                | Command::FrameStep
+                | Command::FrameBack
+                | Command::Capture(_)
+                | Command::SetAudioTrack(_)
+        );
+        if needs_file && let Some(resume) = &mut self.resume {
+            resume.commands.push(cmd);
+            return;
+        }
         self.busy_until = Instant::now() + SETTLE;
         let moves = matches!(cmd, Command::Play | Command::Seek { .. } | Command::SeekBy(_) | Command::FrameStep | Command::FrameBack);
         let stepped_to = if moves { self.stepped_to.take() } else { None };
@@ -509,6 +566,9 @@ impl Backend {
                     }
                 }
                 Command::Release => self.release(),
+                Command::LoseGraphics if self.loaded => {
+                    self.fall_back();
+                }
                 Command::Capture(reply) if self.loaded => self.captures.push(reply),
                 Command::SetAudioTrack(track) if self.loaded && track < self.sounds.len() => self.pending_audio = Some(track),
                 Command::SetSubtitleTrack(track) => self.subtitles.select(track, self.target()),
@@ -520,6 +580,15 @@ impl Backend {
 
     /// Forgets the last file.
     fn unload(&mut self) {
+        self.stop();
+        self.resume = None;
+        let opened = self.snapshot.opened;
+        self.snapshot = Snapshot { status: Status::Loading, opened, paused: true, ..Default::default() };
+        *self.shared.frame.lock().unwrap() = None;
+    }
+
+    /// Forgets how far things were with the file.
+    fn stop(&mut self) {
         self.loaded = false;
         self.has_frame = false;
         self.pending_seek = None;
@@ -528,6 +597,7 @@ impl Backend {
         self.exact_took = Duration::ZERO;
         self.start_at = None;
         self.held = None;
+        self.landed = None;
         self.sought = None;
         self.arrived = false;
         self.detour = None;
@@ -543,13 +613,18 @@ impl Backend {
         self.stepped_to = None;
         self.sounds.clear();
         self.fix_alpha.set(None);
-        let opened = self.snapshot.opened;
-        self.snapshot = Snapshot { status: Status::Loading, opened, paused: true, ..Default::default() };
-        *self.shared.frame.lock().unwrap() = None;
     }
 
     fn open(&mut self, path: PathBuf, at: Option<f64>) {
+        // The last file may only have been too much for the graphics card. When that
+        // happened before, it is left alone from then on.
+        const ENOUGH: u32 = 2;
+        let another_try = self.let_down > 0 && self.let_down < ENOUGH && !self.graphics.hardware;
+        if another_try && let Ok(graphics) = create_graphics(true) {
+            let _ = self.renew(Some(graphics));
+        }
         self.unload();
+        self.fell_back = false;
         self.snapshot.opened = self.snapshot.opened.wrapping_add(1);
         self.start_at = at;
         self.publish(true);
@@ -565,24 +640,58 @@ impl Backend {
     /// The Media Engine keeps its file open until it is shut down, so letting go
     /// of the file means swapping in a fresh engine.
     fn release(&mut self) {
-        let volume = unsafe { self.engine.GetVolume() };
-        let muted = unsafe { self.engine.GetMuted().as_bool() };
-        let rate = unsafe { self.engine.GetDefaultPlaybackRate() };
-        unsafe {
-            let _ = self.engine.Shutdown();
-        }
+        let renewed = self.renew(None);
         self.unload();
         self.subtitles.close();
-        match create_engine(&self.manager, self.tx.clone()) {
-            Ok(engine) => unsafe {
-                let _ = engine.SetVolume(volume);
-                let _ = engine.SetMuted(muted);
-                let _ = engine.SetDefaultPlaybackRate(rate);
-                self.engine = engine;
-            },
-            Err(err) => self.snapshot.status = Status::Error(format!("Could not restart the video engine ({err})")),
+        if let Err(err) = renewed {
+            self.snapshot.status = Status::Error(format!("Could not restart the video engine ({err})"));
         }
         self.publish(true);
+    }
+
+    /// Shuts the engine down and puts a fresh one in its place, set the same way, on
+    /// other graphics if there are any.
+    fn renew(&mut self, graphics: Option<Graphics>) -> windows::core::Result<()> {
+        unsafe {
+            let (volume, muted) = (self.engine.GetVolume(), self.engine.GetMuted());
+            let rate = self.engine.GetDefaultPlaybackRate();
+            let _ = self.engine.Shutdown();
+            if let Some(graphics) = graphics {
+                self.targets = None;
+                self.graphics = graphics;
+            }
+            self.number += 1;
+            let engine = create_engine(&self.graphics.manager, self.tx.clone(), self.number)?;
+            let _ = engine.SetVolume(volume);
+            let _ = engine.SetMuted(muted.as_bool());
+            let _ = engine.SetDefaultPlaybackRate(rate);
+            self.engine = engine;
+        }
+        Ok(())
+    }
+
+    /// Opens the file once more without the graphics card, and goes on where it was.
+    /// Some cards' decoders give up on files that are fine, for one when another sound
+    /// track is chosen; Media Foundation says "can't decode" and doesn't try its own.
+    /// The window sees nothing of it but a short stop. `false` if that can't be done.
+    fn fall_back(&mut self) -> bool {
+        let Ok(graphics) = create_graphics(false) else { return false };
+        let asked = self.pending_seek.map(|(to, _)| to).or(self.refine).or(self.detour);
+        let at = asked.or(self.sought).or(self.held).or(self.start_at).unwrap_or(self.snapshot.position);
+        let audio = self.pending_audio.unwrap_or(self.snapshot.audio_track);
+        let steps = self.pending_steps;
+        let paused = self.snapshot.paused;
+        let captures = std::mem::take(&mut self.captures);
+        self.stop();
+        let commands = (0..steps).map(|_| Command::FrameStep).chain(captures.into_iter().map(Command::Capture)).collect();
+        let url = BSTR::from(self.subtitles.video().to_string_lossy().as_ref());
+        if self.renew(Some(graphics)).is_err() || unsafe { self.engine.SetSource(&url) }.is_err() {
+            return false;
+        }
+        self.let_down += 1;
+        self.fell_back = true;
+        self.resume = Some(Resume { at, paused, audio, commands });
+        true
     }
 
     fn handle_event(&mut self, event: u32) {
@@ -604,6 +713,9 @@ impl Backend {
                     self.sounds = self.sound_streams();
                     let selected = |&s: &u32| self.engine.GetStreamSelection(s).is_ok_and(|on| on.as_bool());
                     self.snapshot.audio_track = self.sounds.iter().position(selected).unwrap_or(0);
+                    if let Some(resume) = self.resume.take() {
+                        return self.go_on(resume);
+                    }
                     // Of an MP4, Media Foundation picks the last sound track (it lists them
                     // last one first). Other players start with the first.
                     let extension = self.subtitles.video().extension().unwrap_or_default().to_ascii_lowercase();
@@ -636,7 +748,7 @@ impl Backend {
                     self.seeked_at = Instant::now();
                 }
                 MF_MEDIA_ENGINE_EVENT_SEEKED => {
-                    self.held = None;
+                    self.landed = self.held.map(|_| Instant::now());
                     self.under_way = None;
                     self.seeked_at = Instant::now();
                     if !self.snapshot.has_video {
@@ -655,7 +767,13 @@ impl Backend {
                     self.redraw = true;
                 }
                 MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY | MF_MEDIA_ENGINE_EVENT_LOADEDDATA => self.redraw = true,
+                MF_MEDIA_ENGINE_EVENT_ERROR if self.graphics.hardware && self.failed_to_decode() && self.fall_back() => {}
                 MF_MEDIA_ENGINE_EVENT_ERROR => {
+                    if std::mem::take(&mut self.fell_back) {
+                        // Not the graphics card's fault, then: the file is no good.
+                        self.let_down -= 1;
+                    }
+                    self.resume = None;
                     self.loaded = false;
                     self.snapshot.status = Status::Error(self.describe_error());
                     self.publish(true);
@@ -663,6 +781,25 @@ impl Backend {
                 _ => {}
             }
         }
+    }
+
+    /// The rest of [`Backend::fall_back`], once the file is open.
+    fn go_on(&mut self, resume: Resume) {
+        if resume.audio != self.snapshot.audio_track && resume.audio < self.sounds.len() {
+            unsafe { self.play_sound(resume.audio) };
+        }
+        self.go(resume.at, false);
+        // The start isn't to be seen on the way.
+        (self.held, self.held_since, self.landed) = (Some(resume.at), Instant::now(), None);
+        if !resume.paused {
+            let _ = unsafe { self.engine.Play() };
+        }
+        resume.commands.into_iter().for_each(|cmd| self.handle_command(cmd));
+    }
+
+    fn failed_to_decode(&self) -> bool {
+        let code = unsafe { self.engine.GetError().map(|e| e.GetErrorCode()).unwrap_or(0) };
+        MF_MEDIA_ENGINE_ERR(code as i32) == MF_MEDIA_ENGINE_ERR_DECODE
     }
 
     fn describe_error(&self) -> String {
@@ -828,6 +965,10 @@ impl Backend {
             let mut new_frame = false;
             // A hidden window gets a frame now and then, to find out that it is back.
             let hidden = self.playing() && !self.redraw && self.shared.unseen();
+            if self.landed.is_some_and(|since| since.elapsed() > LATE_FIRST) {
+                // Better the picture there is than none.
+                (self.held, self.landed) = (None, None);
+            }
             if self.held.is_some() && self.held_since.elapsed() > LATE_START {
                 // Lost, it seems: once more, now that the file is under way.
                 self.pending_seek = self.pending_seek.or(self.held.take().map(|at| (at, false)));
@@ -934,12 +1075,12 @@ impl Backend {
             MiscFlags: 0,
         };
         let mut render_target = None;
-        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut render_target))? };
+        unsafe { self.graphics.device.CreateTexture2D(&desc, None, Some(&mut render_target))? };
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
         let mut staging = None;
-        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut staging))? };
+        unsafe { self.graphics.device.CreateTexture2D(&desc, None, Some(&mut staging))? };
         Ok(Targets { width, height, render_target: render_target.unwrap(), staging: staging.unwrap() })
     }
 
@@ -971,14 +1112,14 @@ impl Backend {
             self.engine
                 .TransferVideoFrame(&targets.render_target, src.as_ref().map(|s| s as *const _), &dst, Some(&border))
                 .ok()?;
-            self.context.CopyResource(&targets.staging, &targets.render_target);
+            self.graphics.context.CopyResource(&targets.staging, &targets.render_target);
 
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.context.Map(&targets.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
+            self.graphics.context.Map(&targets.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
             let pitch = mapped.RowPitch as usize;
             let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * h as usize);
             let frame = copy_rotated(src, pitch, w, h, self.rotation);
-            self.context.Unmap(&targets.staging, 0);
+            self.graphics.context.Unmap(&targets.staging, 0);
 
             let mut frame = frame;
             let fix = self.fix_alpha.get().unwrap_or_else(|| frame.data.get(3).is_some_and(|&a| a == 0));
