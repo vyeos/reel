@@ -3,6 +3,8 @@
 //!
 //! cargo test --test engine
 //!
+//! With REEL_CHECK set, only the checks with that in their name.
+//!
 //! Not an ordinary test: macOS only plays from the main thread, and ordinary tests
 //! never run there. So the checks are called one after another from `main`, and the
 //! first one that fails ends the run.
@@ -18,6 +20,8 @@ mod engine;
 mod media;
 
 use std::path::Path;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crop::Region;
@@ -33,8 +37,17 @@ fn main() {
         ("saves frames at full size", captures_at_full_size),
         ("lists and switches tracks, shows subtitles", switches_tracks),
         ("goes where it is told while the sound changes", seeks_while_switching),
+        ("steps right after the sound changed", steps_after_switching),
         #[cfg(windows)]
         ("goes on without the graphics card", survives_the_graphics_card),
+        #[cfg(windows)]
+        ("frames on the card: seeks and steps", || on_the_card(seeks_to_the_frame)),
+        #[cfg(windows)]
+        ("frames on the card: crops and turns", || on_the_card(crops_and_turns)),
+        #[cfg(windows)]
+        ("frames on the card: sideways videos", || on_the_card(turns_sideways_videos)),
+        #[cfg(windows)]
+        ("frames on the card: goes on without it", || on_the_card(survives_the_graphics_card)),
         ("lets go of the file", releases_the_file),
         ("rests while paused", rests_while_paused),
         ("makes no frames for a hidden window", stops_for_a_hidden_window),
@@ -42,7 +55,8 @@ fn main() {
         ("says why a file can't be played", explains_failures),
     ];
     let mut failed = 0;
-    for (name, check) in checks {
+    let only = std::env::var("REEL_CHECK").unwrap_or_default();
+    for (name, check) in checks.iter().filter(|(name, _)| name.contains(&only)) {
         let began = Instant::now();
         println!("     {name}");
         let fine = std::panic::catch_unwind(check).is_ok();
@@ -51,6 +65,40 @@ fn main() {
     }
     // The rest is still worth knowing when one fails.
     assert!(failed == 0, "{failed} of {} checks failed", checks.len());
+}
+
+/// Whether players leave their frames on the graphics card.
+#[cfg(windows)]
+static ON_THE_CARD: AtomicBool = AtomicBool::new(false);
+
+/// Does a check once more with frames that stay on the graphics card, where there is one.
+#[cfg(windows)]
+fn on_the_card(check: fn()) {
+    ON_THE_CARD.store(true, Ordering::Relaxed);
+    let result = std::panic::catch_unwind(|| {
+        let dir = Dir::new("engine-card");
+        let player = Player::new();
+        player.engine.send(Command::Open(dir.mp4("film.mp4", &sample::full())));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            player.turn();
+            if player.engine.take_card_frame().is_some() {
+                break;
+            }
+            // Windows' own software card reads its frames back, and that is fine.
+            if player.engine.take_frame().is_some() {
+                println!("     no graphics card here: frames in memory");
+                break;
+            }
+            assert!(Instant::now() < deadline, "no frame at all");
+        }
+        drop(player);
+        check();
+    });
+    ON_THE_CARD.store(false, Ordering::Relaxed);
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
 }
 
 struct Player {
@@ -64,7 +112,17 @@ impl Player {
         let engine = Engine::spawn(tx);
         engine.send(Command::SetMuted(true));
         engine.send(Command::SetViewport(WIDTH as u32, HEIGHT as u32));
+        #[cfg(windows)]
+        engine.send(Command::LeaveOnCard(ON_THE_CARD.load(Ordering::Relaxed)));
         Self { engine, wake }
+    }
+
+    fn take_frame(&self) -> Option<Frame> {
+        #[cfg(windows)]
+        if let Some(frame) = self.engine.take_card_frame() {
+            return Some(frame.read().expect("the frame can be read"));
+        }
+        self.engine.take_frame()
     }
 
     /// Waits until the engine has something new, or a moment.
@@ -108,7 +166,7 @@ impl Player {
         let mut last = String::from("no frame at all");
         loop {
             self.turn();
-            if let Some(frame) = self.engine.take_frame() {
+            if let Some(frame) = self.take_frame() {
                 if wanted(&frame) {
                     return frame;
                 }
@@ -174,7 +232,7 @@ impl Player {
         let end = Instant::now() + Duration::from_secs_f64(seconds);
         while Instant::now() < end {
             wakes += usize::from(self.turn());
-            frames += usize::from(self.engine.take_frame().is_some());
+            frames += usize::from(self.take_frame().is_some());
         }
         (frames, wakes)
     }
@@ -365,6 +423,27 @@ fn switches_tracks() {
 
 /// Windows sets everything up anew for each change, and forgets seeks made meanwhile.
 /// So changes come at different moments of that here, before and after the seek.
+/// Media Foundation used to stop showing pictures about once in ten times here.
+fn steps_after_switching() {
+    let dir = Dir::new("engine-step-switching");
+    let film = dir.mp4("film.mp4", &sample::full());
+    for round in 0..12 {
+        let player = Player::new();
+        player.open_paused(&film);
+        let send = |command| player.engine.send(command);
+        let frame = 10 + round * 9;
+        send(Command::SetAudioTrack(1));
+        send(Command::Seek { to: (frame as f64 + 0.5) / 30.0, fast: false });
+        player.shows(frame);
+        send(Command::SetAudioTrack(0));
+        if round % 3 == 0 {
+            player.wait(0.12);
+        }
+        send(Command::FrameStep);
+        player.shows(frame + 1);
+    }
+}
+
 fn seeks_while_switching() {
     let dir = Dir::new("engine-switching");
     let film = dir.mp4("film.mp4", &sample::full());

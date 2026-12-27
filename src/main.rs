@@ -10,6 +10,7 @@
 //! - [`clip`]: saving a range of the file as a new clip, or trimming it;
 //!   [`replace`]: putting the trimmed file in the original's place
 //! - [`crop`]: crop geometry; [`frame`]: saving a frame as a picture; [`times`]: times as text
+//! - [`shown`]: the frame on screen, in memory or on the graphics card
 //! - [`clipboard`]: copying a frame; [`awake`]: keeping the screen on while a video plays
 //! - [`theme`]: the shared look, and Reel's own colors and sizes
 //! - [`prefs`]: Reel's own settings, a page of the Settings window
@@ -38,6 +39,7 @@ mod platform;
 mod player;
 mod prefs;
 mod replace;
+mod shown;
 mod theme;
 mod times;
 mod ui;
@@ -59,6 +61,9 @@ pub static APP: family::AppInfo =
     family::AppInfo { name: "Reel", slug: "reel", repo: "vyeos/reel", accent: theme::ACCENT, library: None };
 
 fn main() {
+    // The slowest part of coming up, so it goes first (see patches/README.md).
+    #[cfg(windows)]
+    gpui::start_graphics();
     // Files opened while Reel runs go to the one running.
     let launch = Launch::from_args();
     let (open_tx, open_rx) = flume::unbounded();

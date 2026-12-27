@@ -23,6 +23,7 @@ use crate::keys;
 use crate::memory::{Memory, Sound};
 use crate::prefs::Playback;
 use crate::replace::{name, unasked};
+use crate::shown::Shown;
 use crate::theme;
 use crate::times::{at_most, format_exact, format_time};
 
@@ -109,13 +110,23 @@ pub struct Player {
     pub(crate) snap: Snapshot,
     /// How many files the engine was told to open; see [`Snapshot::opened`].
     opens: u32,
-    pub(crate) image: Option<Arc<RenderImage>>,
+    window: AnyWindowHandle,
+    pub(crate) image: Option<Shown>,
+    /// Set by the window when it can't draw frames from the graphics card, and
+    /// whether it is known by now (see `prepare_frame`).
+    #[cfg(windows)]
+    pub(crate) card_failed: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(windows)]
+    pub(crate) card_works: bool,
     /// Whether a render has drawn `image` since it came in.
     pub(crate) image_painted: bool,
     /// Frames replaced since the last render that were on screen; removed from
     /// the GPU atlas soon after the next render. At most one (see
     /// [`Player::let_go`]).
     pub(crate) retired: Vec<Arc<RenderImage>>,
+    /// Until nothing was drawn for a while (see `prepare_frame`).
+    #[cfg(windows)]
+    pub(crate) _still: Option<Task<()>>,
 
     /// Keeps the screen on while there is something to watch.
     awake: Awake,
@@ -250,6 +261,8 @@ impl Player {
         let Sound { volume, muted } = memory.sound();
         engine.send(Command::SetVolume(volume));
         engine.send(Command::SetMuted(muted));
+        #[cfg(windows)]
+        engine.send(Command::LeaveOnCard(true));
 
         Self {
             engine,
@@ -263,9 +276,16 @@ impl Player {
             source: None,
             snap: Snapshot::default(),
             opens: 0,
+            window: window.window_handle(),
             image: None,
+            #[cfg(windows)]
+            card_failed: Arc::default(),
+            #[cfg(windows)]
+            card_works: false,
             image_painted: false,
             retired: Vec::new(),
+            #[cfg(windows)]
+            _still: None,
             awake: Awake::default(),
             rate: 1.0,
             volume,
@@ -330,7 +350,10 @@ impl Player {
 
     fn pull(&mut self, cx: &mut Context<Self>) {
         let snap = self.engine.shared.state.lock().unwrap().clone();
+        let painted = self.image_painted;
         let frame = self.engine.take_frame();
+        #[cfg(windows)]
+        let card_frame = self.engine.take_card_frame();
         if snap.opened < self.opens {
             // Still about the file before.
             return;
@@ -339,8 +362,13 @@ impl Player {
             if let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.data) {
                 let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
                 self.let_go(cx);
-                self.image = Some(image);
+                self.image = Some(Shown::Pixels(image));
             }
+        }
+        #[cfg(windows)]
+        if let Some(frame) = card_frame {
+            self.let_go(cx);
+            self.image = Some(Shown::Card { frame, failed: self.card_failed.clone() });
         }
         if !matches!(snap.status, Status::Ready) || !snap.has_video {
             self.let_go(cx);
@@ -348,6 +376,7 @@ impl Player {
         let finished_playing = !self.snap.ended && snap.ended;
         let now_ready = !self.ready() && matches!(snap.status, Status::Ready);
         let trouble = snap.subtitle_error.clone().filter(|e| self.snap.subtitle_error.as_ref() != Some(e));
+        let only_moved = self.playing() && self.snap == Snapshot { position: self.snap.position, ..snap.clone() };
         self.snap = snap;
         self.awake.set(self.playing() && self.snap.has_video);
         if finished_playing {
@@ -362,7 +391,37 @@ impl Player {
         if self.playing() && self.place_noted.elapsed() > PLACE_EVERY {
             self.leave_place(cx);
         }
-        cx.notify();
+        if !(only_moved && painted && self.show_picture_only(cx)) {
+            cx.notify();
+        }
+    }
+
+    /// Shows the next frame without drawing the window around it again, which costs far
+    /// more than the picture. For when nothing else on screen moves with the video.
+    fn show_picture_only(&mut self, cx: &mut Context<Self>) -> bool {
+        #[cfg(windows)]
+        if self.card_failed.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
+        if self.chrome_visible || !self.can_hide() {
+            return false;
+        }
+        // The clock moved but no frame came.
+        if self.image_painted {
+            return true;
+        }
+        let Some(image) = self.image.clone() else { return false };
+        let engine = self.engine.shared.clone();
+        let swapped = self.window.update(cx, |_, window, _| {
+            let swapped = image.swap_in(window);
+            if swapped {
+                // As when it draws: a hidden window never gets to this.
+                window.on_next_frame(move |_, _| engine.painted());
+            }
+            swapped
+        });
+        self.image_painted = swapped.unwrap_or(false);
+        self.image_painted
     }
 
     /// Lets go of the frame on screen. One a render drew is freed from the
@@ -371,8 +430,11 @@ impl Player {
     /// is minimized and doesn't render) was never uploaded: it is freed at
     /// once, so frames can't pile up waiting for a render.
     fn let_go(&mut self, cx: &mut Context<Self>) {
-        let Some(old) = self.image.take() else { return };
-        if std::mem::take(&mut self.image_painted) {
+        let old = self.image.take();
+        let painted = std::mem::take(&mut self.image_painted);
+        // One on the graphics card is free again once nothing refers to it.
+        let Some(Shown::Pixels(old)) = old else { return };
+        if painted {
             self.retired.push(old);
         } else {
             cx.drop_image(old, None);
@@ -896,11 +958,7 @@ impl Player {
             // Full size from the engine, or else the (smaller) frame on screen.
             match answer.recv_async().await {
                 Ok(frame) => Some(Picture { width: frame.width, height: frame.height, bgra: frame.data }),
-                Err(_) => shown.and_then(|image| {
-                    let size = image.size(0);
-                    let bgra = image.as_bytes(0)?.to_vec();
-                    Some(Picture { width: size.width.0 as u32, height: size.height.0 as u32, bgra })
-                }),
+                Err(_) => shown.and_then(|shown| shown.picture()),
             }
         }
     }

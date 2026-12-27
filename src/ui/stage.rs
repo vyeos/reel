@@ -116,9 +116,9 @@ impl Player {
                             } else {
                                 bounds
                             };
-                            let rect = letterbox(area, image.size(0));
+                            let rect = letterbox(area, image.size());
                             picture.set(rect);
-                            let _ = window.paint_image(rect, Corners::default(), image, 0, false);
+                            image.paint(rect, window);
                             if let Some((crop, shown)) = editing {
                                 paint_crop(window, rect, crop_to_screen(crop, rect, shown));
                             }

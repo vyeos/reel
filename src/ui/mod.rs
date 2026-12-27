@@ -171,6 +171,31 @@ impl Render for Player {
 }
 
 impl Player {
+    /// Goes on with frames in memory when the window can't draw the ones on the
+    /// graphics card. It finds that out while drawing the first, so it is asked right
+    /// after that one: paused, nothing else would draw again.
+    #[cfg(windows)]
+    fn check_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use std::sync::atomic::Ordering;
+
+        if self.card_failed.swap(false, Ordering::Relaxed) {
+            self.commands.send(Command::LeaveOnCard(false));
+        }
+        if !self.card_works && matches!(self.image, Some(crate::shown::Shown::Card { .. })) {
+            self.card_works = true;
+            let player = cx.weak_entity();
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |_, cx| {
+                    let _ = player.update(cx, |player, cx| {
+                        if player.card_failed.load(Ordering::Relaxed) {
+                            cx.notify();
+                        }
+                    });
+                });
+            });
+        }
+    }
+
     /// Per-frame bookkeeping before drawing: freeing replaced frames, whether
     /// the controls are up, and keeping the window title in step.
     fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -189,6 +214,23 @@ impl Player {
                 });
             });
         }
+        // Nothing drawn for a second, so nothing playing: what frames are sent to
+        // the graphics card through can go (see patches/README.md).
+        #[cfg(windows)]
+        {
+            self._still = Some(cx.spawn(async move |_, cx| {
+                let mut wait = 1000;
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+                    if !gpui::release_upload_memory() {
+                        break;
+                    }
+                    wait = 100;
+                }
+            }));
+        }
+        #[cfg(windows)]
+        self.check_card(window, cx);
         self.image_painted = self.image.is_some();
         self.engine.painted();
 

@@ -8,7 +8,7 @@
 //! Every backend demuxes, decodes (in hardware where the OS can), plays audio and
 //! keeps A/V in sync itself. What they all hand the UI is the same: the newest
 //! frame as BGRA pixels, already scaled to the size it is shown at, cropped and
-//! rotated, plus a [`Snapshot`] of the playback state. Subtitles are read by Reel
+//! rotated (or on Windows, left on the graphics card, [`on_card`]), plus a [`Snapshot`] of the playback state. Subtitles are read by Reel
 //! itself ([`subtitles`]), so they are the same everywhere; the UI draws them.
 
 use std::path::PathBuf;
@@ -23,9 +23,14 @@ use crate::crop::Region;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod on_card;
 mod subtitles;
 #[cfg(windows)]
 mod windows;
+
+#[cfg(windows)]
+pub use on_card::CardFrame;
 
 /// A decoded, display-ready frame in BGRA order (what GPUI's `RenderImage` expects).
 pub struct Frame {
@@ -133,6 +138,11 @@ pub enum Command {
     SetSubtitleTrack(Option<usize>),
     /// Adds a subtitle file to the tracks and shows it.
     AddSubtitles(PathBuf),
+    /// Whether frames may stay on the graphics card ([`Engine::take_card_frame`]): only
+    /// a window that can draw them from there wants them. Off to begin with, and
+    /// where it doesn't work the engine goes on without.
+    #[cfg(windows)]
+    LeaveOnCard(bool),
     /// Acts as if the graphics card's decoder had just failed. For the tests: a real
     /// one can't be made to.
     #[cfg(windows)]
@@ -155,6 +165,9 @@ pub struct Shared {
     /// Latest frame not yet picked up by the UI. Only ever one: if the UI is
     /// late, the stale frame is replaced instead of queued.
     pub frame: Mutex<Option<Frame>>,
+    /// The same for a frame that stayed on the graphics card.
+    #[cfg(windows)]
+    card_frame: Mutex<Option<CardFrame>>,
     /// Frames handed over since the window was last drawn; see [`Shared::unseen`].
     undrawn: AtomicU32,
 }
@@ -167,6 +180,8 @@ impl Shared {
         Arc::new(Self {
             state: Mutex::new(Snapshot::default()),
             frame: Mutex::new(None),
+            #[cfg(windows)]
+            card_frame: Mutex::new(None),
             undrawn: AtomicU32::new(NEVER_DRAWN),
         })
     }
@@ -174,6 +189,24 @@ impl Shared {
     /// Hands a frame to the UI, replacing one it has not picked up.
     fn put_frame(&self, frame: Frame) {
         *self.frame.lock().unwrap() = Some(frame);
+        #[cfg(windows)]
+        self.card_frame.lock().unwrap().take();
+        self.count_frame();
+    }
+
+    #[cfg(windows)]
+    fn put_card(&self, frame: CardFrame) {
+        *self.card_frame.lock().unwrap() = Some(frame);
+        self.frame.lock().unwrap().take();
+        self.count_frame();
+    }
+
+    /// The window was drawn.
+    pub fn painted(&self) {
+        self.undrawn.store(0, Ordering::Relaxed);
+    }
+
+    fn count_frame(&self) {
         let one_more = |n| if n < NEVER_DRAWN - 1 { Some(n + 1) } else { None };
         let _ = self.undrawn.try_update(Ordering::Relaxed, Ordering::Relaxed, one_more);
     }
@@ -264,10 +297,16 @@ impl Engine {
         self.shared.frame.lock().unwrap().take()
     }
 
+    /// The same for a frame that stayed on the graphics card.
+    #[cfg(windows)]
+    pub fn take_card_frame(&self) -> Option<CardFrame> {
+        self.shared.card_frame.lock().unwrap().take()
+    }
+
     /// Tells the engine the window was drawn. While it isn't (hidden, minimised),
     /// the engine stops making frames and the sound goes on.
     pub fn painted(&self) {
-        self.shared.undrawn.store(0, Ordering::Relaxed);
+        self.shared.painted();
     }
 
     /// Signalled when a command is waiting, so a backend that is pumped can act

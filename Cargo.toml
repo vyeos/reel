@@ -86,4 +86,5 @@ opt-level = 2
 
 # See patches/README.md.
 [patch.crates-io]
+gpui = { path = "patches/gpui" }
 xattr = { path = "patches/xattr" }

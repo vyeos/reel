@@ -10,7 +10,7 @@
 //! with no picture to show (sound only, a hidden window) it only looks in a few
 //! times a second.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
 };
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIOutput};
 use windows::Win32::Media::Audio::waveOutGetNumDevs;
 use windows::Win32::Media::MediaFoundation::*;
@@ -29,9 +29,10 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, Co
 use windows::Win32::System::Variant::{VT_CLSID, VT_UI8};
 use windows::core::{BSTR, Interface, implement};
 
+use super::on_card::{self, CardFrame, CardTextures};
 use super::subtitles::Subtitles;
 use super::{
-    Command, Frame, Msg, Shared, Snapshot, Status, UNSEEN_INTERVAL, copy_rotated, cropped_size, output_size,
+    Command, Frame, Msg, Shared, Snapshot, Status, UNSEEN_INTERVAL, cropped_size, output_size,
     publish_error,
 };
 use crate::crop::Region;
@@ -110,7 +111,8 @@ struct Targets {
     width: u32,
     height: u32,
     render_target: ID3D11Texture2D,
-    staging: ID3D11Texture2D,
+    /// Made for the first frame that is read back.
+    staging: OnceCell<ID3D11Texture2D>,
 }
 
 /// `number` comes with everything the engine says, to tell it from one before.
@@ -215,6 +217,9 @@ struct Backend {
     /// The open file is one the graphics card failed at.
     fell_back: bool,
     targets: Option<Targets>,
+    /// Frames stay on the graphics card, for a window that can draw them from there.
+    on_card: bool,
+    textures: CardTextures,
 
     loaded: bool,
     snapshot: Snapshot,
@@ -310,6 +315,8 @@ impl Backend {
                 let_down: 0,
                 fell_back: false,
                 targets: None,
+                on_card: false,
+                textures: CardTextures::default(),
                 loaded: false,
                 snapshot: Snapshot::default(),
                 rotation: 0,
@@ -438,7 +445,14 @@ impl Backend {
         self.refine = None;
         self.landed = None;
         self.repeats += 1;
-        self.pending_seek = if self.repeats == 1 && self.lost() || !unsafe { self.engine.IsPaused().as_bool() } {
+        self.pending_seek = if !unsafe { self.engine.IsPaused().as_bool() } {
+            Some((to, false))
+        } else if self.repeats == 1 {
+            // After another sound track was chosen while paused, Media Foundation can say
+            // of every seek that it is done and never show a picture again. A step wakes
+            // it up. Its own picture isn't the one that was asked for.
+            let _ = unsafe { self.engine.FrameStep(true) };
+            self.hide = true;
             Some((to, false))
         } else {
             self.detour = Some(to);
@@ -573,6 +587,10 @@ impl Backend {
                     }
                 }
                 Command::Release => self.release(),
+                Command::LeaveOnCard(yes) => {
+                    self.keep_on_card(yes);
+                    self.redraw = true;
+                }
                 Command::LoseGraphics if self.loaded => {
                     self.fall_back();
                 }
@@ -665,6 +683,7 @@ impl Backend {
             let _ = self.engine.Shutdown();
             if let Some(graphics) = graphics {
                 self.targets = None;
+                self.textures.clear();
                 self.graphics = graphics;
             }
             self.number += 1;
@@ -1008,10 +1027,7 @@ impl Backend {
                 }
                 if self.held.is_none() && !self.hide && (hr.0 == 0 || (self.redraw && self.has_frame)) {
                     self.redraw = false;
-                    if let Some(frame) = self.read_frame() {
-                        self.shared.put_frame(frame);
-                        new_frame = true;
-                    }
+                    new_frame = self.show_frame();
                 }
             }
             // The picture can be there before the seek is done, and before the sound is.
@@ -1072,26 +1088,44 @@ impl Backend {
     }
 
     fn make_targets(&self, width: u32, height: u32) -> windows::core::Result<Targets> {
-        let mut desc = D3D11_TEXTURE2D_DESC {
-            Width: width,
-            Height: height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
-        };
-        let mut render_target = None;
-        unsafe { self.graphics.device.CreateTexture2D(&desc, None, Some(&mut render_target))? };
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.BindFlags = 0;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        let mut staging = None;
-        unsafe { self.graphics.device.CreateTexture2D(&desc, None, Some(&mut staging))? };
-        Ok(Targets { width, height, render_target: render_target.unwrap(), staging: staging.unwrap() })
+        let render_target = on_card::create_target(&self.graphics.device, width, height)?;
+        Ok(Targets { width, height, render_target, staging: OnceCell::new() })
+    }
+
+    /// Hands the current frame to the window. False when there is none to be had now.
+    fn show_frame(&mut self) -> bool {
+        if self.on_card && self.graphics.hardware {
+            match self.leave_frame() {
+                Some(Ok(Some(frame))) => {
+                    self.shared.put_card(frame);
+                    return true;
+                }
+                Some(Ok(None)) => {
+                    // The window is late. Paused, no other frame would come.
+                    self.redraw = true;
+                    return false;
+                }
+                Some(Err(_)) => self.keep_on_card(false),
+                None => return false,
+            }
+        }
+        let Some(frame) = self.read_frame() else { return false };
+        self.shared.put_frame(frame);
+        true
+    }
+
+    /// The current frame in a texture the window can open.
+    fn leave_frame(&mut self) -> Option<windows::core::Result<Option<CardFrame>>> {
+        let (w, h) = self.target_size()?;
+        self.ensure_targets(w, h).ok()?;
+        let targets = self.targets.as_ref()?;
+        self.draw(targets)?;
+        Some(self.textures.leave(&self.graphics.context, &targets.render_target, (w, h), self.rotation))
+    }
+
+    fn keep_on_card(&mut self, yes: bool) {
+        self.on_card = yes;
+        self.textures.clear();
     }
 
     fn read_frame(&mut self) -> Option<Frame> {
@@ -1111,36 +1145,36 @@ impl Backend {
         self.transfer(&targets)
     }
 
+    /// Draws the current frame into `targets`.
+    fn draw(&self, targets: &Targets) -> Option<()> {
+        let dst = RECT { left: 0, top: 0, right: targets.width as i32, bottom: targets.height as i32 };
+        let border = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
+        // The source rect crops on the GPU, in the picture's own orientation.
+        let src = self.crop.map(|c| MFVideoNormalizedRect { left: c.left, top: c.top, right: c.right, bottom: c.bottom });
+        let src = src.as_ref().map(|s| s as *const _);
+        unsafe { self.engine.TransferVideoFrame(&targets.render_target, src, &dst, Some(&border)) }.ok()
+    }
+
     /// Draws the current frame into `targets` and reads it back, turned.
     fn transfer(&self, targets: &Targets) -> Option<Frame> {
         let (w, h) = (targets.width, targets.height);
-        unsafe {
-            let dst = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-            let border = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
-            // The source rect crops on the GPU, in the picture's own orientation.
-            let src = self.crop.map(|c| MFVideoNormalizedRect { left: c.left, top: c.top, right: c.right, bottom: c.bottom });
-            self.engine
-                .TransferVideoFrame(&targets.render_target, src.as_ref().map(|s| s as *const _), &dst, Some(&border))
-                .ok()?;
-            self.graphics.context.CopyResource(&targets.staging, &targets.render_target);
-
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            self.graphics.context.Map(&targets.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
-            let pitch = mapped.RowPitch as usize;
-            let src = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * h as usize);
-            let frame = copy_rotated(src, pitch, w, h, self.rotation);
-            self.graphics.context.Unmap(&targets.staging, 0);
-
-            let mut frame = frame;
-            let fix = self.fix_alpha.get().unwrap_or_else(|| frame.data.get(3).is_some_and(|&a| a == 0));
-            self.fix_alpha.set(Some(fix));
-            if fix {
-                for px in frame.data.chunks_exact_mut(4) {
-                    px[3] = 255;
-                }
-            }
-            Some(frame)
+        self.draw(targets)?;
+        if targets.staging.get().is_none() {
+            let _ = targets.staging.set(on_card::create_staging(&self.graphics.device, w, h).ok()?);
         }
+        let staging = targets.staging.get()?;
+        let mut frame = unsafe {
+            self.graphics.context.CopyResource(staging, &targets.render_target);
+            on_card::read_back(&self.graphics.context, staging, w, h, self.rotation)?
+        };
+        let fix = self.fix_alpha.get().unwrap_or_else(|| frame.data.get(3).is_some_and(|&a| a == 0));
+        self.fix_alpha.set(Some(fix));
+        if fix {
+            for px in frame.data.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        }
+        Some(frame)
     }
 
     fn shutdown(&mut self) {
