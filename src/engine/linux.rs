@@ -756,17 +756,21 @@ fn orientation(tags: &gst::TagListRef) -> Option<u16> {
     Some(value.get().rsplit('-').next().and_then(|n| n.parse::<u16>().ok()).unwrap_or(0) % 360)
 }
 
-/// Decodes the frame shown at a time, at the video's own size.
+/// Decodes the frame shown at a time, at the video's own size. Through playbin, as
+/// playback does: a graphics card's decoder may keep frames in its own memory
+/// (NVIDIA's does), which `uridecodebin` alone can't hand to `videoconvert`.
 fn frame_at(path: &Path, at: f64, crop: Option<Region>, turn: u16) -> Option<Frame> {
-    let pipeline = gst::parse::launch(
-        "uridecodebin name=source caps=video/x-raw ! videoconvert ! videoscale \
-         ! video/x-raw,format=BGRA,pixel-aspect-ratio=1/1 ! appsink name=sink sync=false max-buffers=1",
+    let pipeline = gst::ElementFactory::make("playbin").build().ok()?;
+    pipeline.set_property_from_str("flags", "video");
+    pipeline.set_property("uri", gst::glib::filename_to_uri(path, None).ok()?.as_str());
+    let output = gst::parse::bin_from_description(
+        "videoconvert ! videoscale ! video/x-raw,format=BGRA,pixel-aspect-ratio=1/1 \
+         ! appsink name=sink sync=false max-buffers=1",
+        true,
     )
-    .ok()?
-    .downcast::<gst::Pipeline>()
     .ok()?;
-    pipeline.by_name("source")?.set_property("uri", gst::glib::filename_to_uri(path, None).ok()?.as_str());
-    let sink = pipeline.by_name("sink")?.downcast::<gst_app::AppSink>().ok()?;
+    let sink = output.by_name("sink")?.downcast::<gst_app::AppSink>().ok()?;
+    pipeline.set_property("video-sink", &output);
     let wait = gst::ClockTime::from_seconds(20);
     let frame = || {
         pipeline.set_state(gst::State::Paused).ok()?;

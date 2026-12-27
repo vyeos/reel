@@ -29,7 +29,7 @@ const AUDIO_ENCODERS: [&str; 4] = ["fdkaacenc", "avenc_aac", "voaacenc", "faac"]
 /// of GStreamer's say so in the file. Measured by `every_encoder_keeps_step`.
 fn warmup(encoder: &str) -> u32 {
     match encoder {
-        "fdkaacenc" => 0,
+        "fdkaacenc" => 2048,
         "voaacenc" => 1600,
         _ => 1024,
     }
