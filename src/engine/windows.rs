@@ -436,6 +436,7 @@ impl Backend {
             return;
         }
         self.refine = None;
+        self.landed = None;
         self.repeats += 1;
         self.pending_seek = if self.repeats == 1 && self.lost() || !unsafe { self.engine.IsPaused().as_bool() } {
             Some((to, false))
@@ -444,6 +445,12 @@ impl Backend {
             self.hide = true;
             Some((if to > 0.5 { to - 0.3 } else { to + 0.3 }, false))
         };
+    }
+
+    /// The file is where it starts, so its frames are to be seen.
+    fn show_start(&mut self) {
+        (self.held, self.landed) = (None, None);
+        self.sought = self.sought.filter(|_| unsafe { self.engine.IsPaused().as_bool() });
     }
 
     /// Where playback is going, or is.
@@ -754,7 +761,8 @@ impl Backend {
                     if !self.snapshot.has_video {
                         (self.switched, self.unsteady) = (None, false);
                     }
-                    if !self.engine.IsPaused().as_bool() {
+                    // To the start of the file it may turn out lost later: see `tick`.
+                    if !self.engine.IsPaused().as_bool() && self.held.is_none() {
                         self.sought = None;
                     }
                     self.redraw = true;
@@ -965,9 +973,9 @@ impl Backend {
             let mut new_frame = false;
             // A hidden window gets a frame now and then, to find out that it is back.
             let hidden = self.playing() && !self.redraw && self.shared.unseen();
-            if self.landed.is_some_and(|since| since.elapsed() > LATE_FIRST) {
+            if self.landed.is_some_and(|since| since.elapsed() > LATE_FIRST) && !self.lost() {
                 // Better the picture there is than none.
-                (self.held, self.landed) = (None, None);
+                self.show_start();
             }
             if self.held.is_some() && self.held_since.elapsed() > LATE_START {
                 // Lost, it seems: once more, now that the file is under way.
@@ -994,7 +1002,9 @@ impl Backend {
                     self.pictured |= here || !self.settling() && !self.hide;
                     // Frames from before the start are asked for all the same: the seek
                     // doesn't get done while the first one is waiting.
-                    self.held = self.held.filter(|at| pts as f64 / 1e7 < at - 0.5);
+                    if self.held.is_some_and(|at| pts as f64 / 1e7 >= at - 0.5) {
+                        self.show_start();
+                    }
                 }
                 if self.held.is_none() && !self.hide && (hr.0 == 0 || (self.redraw && self.has_frame)) {
                     self.redraw = false;
