@@ -367,7 +367,7 @@ impl Player {
         if self.source.as_ref() == Some(&swap.original) {
             // Times in the original mean nothing in what is left of it.
             self.memory.forget(&swap.original);
-            self.let_go(cx);
+            self.let_go();
             self.engine.send(Command::Release);
         }
         cx.spawn(async move |this, cx| {

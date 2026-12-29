@@ -24,7 +24,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("pagedown", PageDown, ctx),
         KeyBinding::new("escape", Dismiss, ctx),
         // Would close Settings under the list.
-        KeyBinding::new("secondary-,", Dismiss, ctx),
+        KeyBinding::new(secondary!(","), Dismiss, ctx),
     ]);
 }
 
@@ -77,7 +77,7 @@ impl FontList {
             InputEvent::Blur => this.close(window, cx),
             InputEvent::Focus => {}
         });
-        search.focus_handle(cx).focus(window);
+        search.focus_handle(cx).focus(window, cx);
         Self { names, own, now, found, at, search, scroll, window: window.window_handle(), before, _search }
     }
 
@@ -90,7 +90,7 @@ impl FontList {
         if self.search.read(cx).is_focused(window)
             && let Some(before) = &self.before
         {
-            before.focus(window);
+            before.focus(window, cx);
         }
         cx.emit(FontEvent::Closed);
     }
@@ -174,7 +174,7 @@ impl Render for FontList {
                 } else {
                     d.child(
                         uniform_list("fonts", count, cx.processor(|this, range, _, cx| this.rows(range, cx)))
-                            .track_scroll(self.scroll.clone())
+                            .track_scroll(&self.scroll)
                             .size_full(),
                     )
                 }

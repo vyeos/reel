@@ -108,7 +108,7 @@ impl Player {
                             cx.notify();
                         },
                     )));
-                d.child(popover(Corner::BottomLeft, Corner::TopLeft, panel))
+                d.child(popover(Anchor::BottomLeft, Anchor::TopLeft, panel))
             })
     }
 

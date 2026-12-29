@@ -60,7 +60,8 @@ fn render(path: &str, size: u32) -> resvg::tiny_skia::Pixmap {
     use resvg::{tiny_skia, usvg};
 
     let data = fs::read(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
-    let tree = usvg::Tree::from_data(&data, &usvg::Options::default()).unwrap_or_else(|e| panic!("parse {path}: {e}"));
+    let tree = usvg::Tree::from_data(&data, &usvg::Options::default(), &usvg::Resolvers::default())
+        .unwrap_or_else(|e| panic!("parse {path}: {e}"));
     let mut pixmap = tiny_skia::Pixmap::new(size, size).expect("pixmap");
     let scale = size as f32 / tree.size().width().max(tree.size().height());
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());

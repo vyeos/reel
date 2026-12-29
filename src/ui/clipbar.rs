@@ -49,7 +49,7 @@ impl Player {
             .child(
                 // On a line of its own when it doesn't fit beside the marks.
                 div()
-                    .flex_grow()
+                    .flex_grow(1.)
                     .min_w_0()
                     .flex()
                     .items_center()

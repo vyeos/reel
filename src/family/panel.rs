@@ -424,14 +424,14 @@ impl Settings {
                         Err(err) => return set(UpdateState::Failed(format!("{err:#}").into()), cx),
                     };
                     // Unsaved work first: nothing is replaced until every window agrees.
-                    let Ok(agreed) = cx.update(quit::may_leave) else { return };
+                    let agreed = cx.update(quit::may_leave);
                     if !agreed.await {
                         bg.spawn(async move { drop(staged) }).detach();
                         return set(UpdateState::Ready(prepared), cx);
                     }
                     match bg.spawn(async move { staged.finish() }).await {
                         Ok(()) => {
-                            cx.update(|cx| cx.quit()).ok();
+                            cx.update(|cx| cx.quit());
                         }
                         Err(err) => set(UpdateState::Failed(format!("{err:#}").into()), cx),
                     }
@@ -614,7 +614,7 @@ impl Settings {
             .relative()
             .child(button)
             // Upward: the fonts are near the bottom, where there is no room for it.
-            .children(list.map(|list| kit::popover(Corner::TopRight, Corner::BottomRight, list)));
+            .children(list.map(|list| kit::popover(Anchor::TopRight, Anchor::BottomRight, list)));
         row(name, about, false, button)
     }
 
@@ -883,7 +883,7 @@ fn scroll_by_key(scroll: &ScrollHandle, stroke: &Keystroke) -> bool {
     if stroke.modifiers.modified() {
         return false;
     }
-    let (at, longest) = (scroll.offset().y, scroll.max_offset().height);
+    let (at, longest) = (scroll.offset().y, scroll.max_offset().y);
     let page = scroll.bounds().size.height - px(40.);
     let to = match stroke.key.as_str() {
         "up" => at + px(48.),

@@ -337,6 +337,20 @@ fn checksum(sums: &str, asset: &str) -> Option<String> {
         .map(|(sum, _)| sum.to_ascii_lowercase())
 }
 
+/// What is copied into this goes through the hash.
+struct Feed<'a>(&'a mut Sha256);
+
+impl Write for Feed<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Prepared {
     /// Opens the download if it is, right now, what the release lists. On
     /// Windows nobody can change or replace it while the file is open;
@@ -352,7 +366,7 @@ impl Prepared {
         }
         let mut file = options.open(&self.file).context("Couldn't read the download")?;
         let mut hash = Sha256::new();
-        io::copy(&mut file, &mut hash).context("Couldn't read the download")?;
+        io::copy(&mut file, &mut Feed(&mut hash)).context("Couldn't read the download")?;
         self.compare(hash)?;
         file.rewind()?;
         Ok(file)

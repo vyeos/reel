@@ -31,7 +31,7 @@ impl Shown {
     pub fn paint(self, bounds: Bounds<Pixels>, window: &mut Window) {
         match self {
             Self::Pixels(image) => {
-                let _ = window.paint_image(bounds, Corners::default(), image, 0, false);
+                let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
             }
             #[cfg(windows)]
             Self::Card { frame, failed } => window.paint_shared_texture(bounds, shared(&frame, failed)),
