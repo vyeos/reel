@@ -5,7 +5,7 @@ use gpui::{prelude::*, *};
 
 use super::controls::shade;
 use super::measure;
-use crate::family::kit::{self, ISLAND_GAP, TITLEBAR_H, icon_button, info_panel, menu_row, name_button, popover, tip};
+use crate::family::kit::{self, ISLAND_GAP, TITLEBAR_H, file_info, icon_button, menu_row, menu_separator, name_button, popover, tip};
 use crate::family::panel::{Page, update_button};
 use crate::keys::{CloseWindow, OPEN_KEYS, SETTINGS_KEYS};
 use crate::player::Player;
@@ -92,7 +92,7 @@ impl Player {
     }
 
     /// The file's name. With a file open it is a button for the file's info:
-    /// full path, details, Copy path, Show in folder.
+    /// its folder, what is known about it, Copy path, Show in folder.
     fn render_name(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let path = self.source.clone();
         let open = self.info_open && path.is_some();
@@ -108,7 +108,9 @@ impl Player {
             }))
             .when_some(path.filter(|_| open), |d, path| {
                 let full = path.to_string_lossy().into_owned();
-                let panel = info_panel(&full, self.details())
+                let folder = path.parent().map(|p| p.to_string_lossy().into_owned());
+                let panel = file_info("file-info", self.title.clone(), folder, self.facts())
+                    .child(menu_separator())
                     .child(menu_row("info-copy", "Copy path", None, true, None).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
@@ -127,28 +129,29 @@ impl Player {
             })
     }
 
-    /// "1920×1080  ·  4:05"
-    fn details(&self) -> Option<String> {
+    /// What is known about the file: its picture's size and its length.
+    fn facts(&self) -> Vec<(&'static str, String)> {
+        let mut facts = Vec::new();
         if !self.ready() {
-            return None;
+            return facts;
         }
-        let mut parts = Vec::new();
         if self.snap.has_video && self.snap.video_size.0 > 0 {
             let (w, h) = self.snap.video_size;
-            parts.push(match self.crop {
+            let size = match self.crop {
                 Some(c) => format!(
-                    "{}×{} cropped",
+                    "{} × {}, cropped",
                     (w as f32 * (c.right - c.left)).round(),
                     (h as f32 * (c.bottom - c.top)).round()
                 ),
-                None => format!("{w}×{h}"),
-            });
+                None => format!("{w} × {h}"),
+            };
+            facts.push(("Dimensions", size));
         } else if self.snap.has_audio {
-            parts.push("Audio".to_string());
+            facts.push(("Kind", "Sound only".to_string()));
         }
         if self.snap.duration > 0.0 {
-            parts.push(format_time(self.snap.duration, self.snap.duration));
+            facts.push(("Length", format_time(self.snap.duration, self.snap.duration)));
         }
-        (!parts.is_empty()).then(|| parts.join("  ·  "))
+        facts
     }
 }

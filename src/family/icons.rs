@@ -1,5 +1,5 @@
 //! The interface icons, compiled into every app: one set, so the same action
-//! looks the same everywhere (DESIGN.md, Icons). Hull draws the same shapes.
+//! looks the same everywhere (README.md, Icons). Hull draws the same shapes.
 //!
 //! A new icon is a file in `icons/` and its name below. Every app carries all
 //! of them, which is some 20 KB.

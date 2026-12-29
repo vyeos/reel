@@ -8,7 +8,7 @@
 //!
 //! - [`file`]: `theme.toml`, the one theme file every app reads
 //! - [`look`]: the colors, corners and fonts worked out from it
-//! - [`kit`]: the building blocks every app draws with (docs/DESIGN.md)
+//! - [`kit`]: the building blocks every app draws with (README.md)
 //! - [`focus`]: which part of the window has the keys; Tab, dialogs
 //! - [`menu`]: the right-click menu
 //! - [`icons`]: the icons, one set for every app
@@ -56,7 +56,7 @@ pub struct AppInfo {
     pub slug: &'static str,
     /// GitHub repository the releases come from: "vyeos/still".
     pub repo: &'static str,
-    /// The app's own accent (docs/DESIGN.md), used unless the theme file sets one.
+    /// The app's own accent (README.md), used unless the theme file sets one.
     pub accent: u32,
     /// A library that comes with the app in every release and is updated with
     /// it, without the system's prefix and ending: "pdfium".

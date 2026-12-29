@@ -1,7 +1,7 @@
 //! The building blocks every app draws with, in Hull's manner: calm panels,
 //! plain fills without outlines, space in place of lines, and the accent only
 //! for what is on or comes next.
-//! Sizes and radii are the ones in docs/DESIGN.md; nothing outside this file
+//! Sizes and radii are the ones in README.md; nothing outside this file
 //! and [`super::panel`] should need to repeat them.
 
 use std::time::Duration;
@@ -120,7 +120,6 @@ pub fn titlebar(
         .h(px(TITLEBAR_H))
         .flex()
         .items_center()
-        .when(!theme::islands(), |d| d.border_b_1().border_color(theme::border()))
         .window_control_area(WindowControlArea::Drag)
         .when(mac, |d| {
             d.on_click(|event, window, _| {
@@ -244,13 +243,11 @@ pub fn dock(groups: Vec<AnyElement>, over: bool) -> Div {
         .flex_wrap()
         .items_center()
         .px(px(8.))
-        .border_t_1()
-        .border_color(theme::border())
         .children(groups.into_iter().enumerate().map(|(i, group)| {
             div()
                 .flex()
                 .items_center()
-                .h(px(BAR_H - 1.))
+                .h(px(BAR_H))
                 .when(i == last && last > 0, |d| d.ml_auto())
                 .when(i > 0 && i < last, |d| d.child(divider()))
                 .child(group)
@@ -695,21 +692,55 @@ pub fn name_button(name: SharedString, enabled: bool, open: bool) -> Stateful<Di
         .when(enabled, |d| d.child(icon("down", 12., theme::text_faint())))
 }
 
-/// The panel under the name: the full path and the details, then
-/// [`menu_row`]s (Copy path, [`SHOW_IN_FOLDER`]).
-pub fn info_panel(path: &str, details: Option<String>) -> Stateful<Div> {
-    menu("file-info")
-        .w(px(320.))
-        .child(
-            mono(11.5)
-                .px(px(9.))
-                .pt(px(6.))
-                .pb(px(6.))
-                .line_height(px(17.))
-                .child(path.to_string())
-                .when_some(details, |d, details| d.child(div().mt(px(4.)).text_color(theme::text_faint()).child(details))),
-        )
-        .child(menu_separator())
+/// The panel under a file's name: the name, its folder on one line (its end, which
+/// tells folders apart), and what is known about it. The app adds its rows after.
+pub fn file_info<W: Into<SharedString>, V: Into<SharedString>>(
+    id: &'static str,
+    name: SharedString,
+    folder: Option<String>,
+    facts: impl IntoIterator<Item = (W, V)>,
+) -> Stateful<Div> {
+    let facts: Vec<_> = facts
+        .into_iter()
+        .map(|(what, value)| {
+            div()
+                .flex()
+                .justify_between()
+                .gap(px(16.))
+                .py(px(4.))
+                .child(div().flex_none().text_color(theme::text_muted()).child(what.into()))
+                .child(one_line(value))
+        })
+        .collect();
+    let folder = folder.map(|folder| {
+        mono(11.)
+            .id("info-folder")
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis_start()
+            .text_color(theme::text_faint())
+            .tooltip(path_tip(folder.clone()))
+            .child(folder)
+    });
+    let head = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .px(px(9.))
+        .pt(px(7.))
+        .pb(px(9.))
+        .child(div().font_weight(FontWeight::SEMIBOLD).line_height(relative(1.35)).child(name))
+        .children(folder);
+    let card = div()
+        .flex()
+        .flex_col()
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(r(round::ROW))
+        .bg(theme::fill())
+        .text_size(fs(12.));
+    menu(id).w(fs(300.)).child(head).when(!facts.is_empty(), |d| d.child(card.children(facts)))
 }
 
 pub const SHOW_IN_FOLDER: &str = if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" };

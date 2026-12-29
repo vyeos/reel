@@ -74,6 +74,8 @@ impl Item {
 struct ContextMenu {
     items: Vec<Item>,
     at: Point<Pixels>,
+    /// The corner of the menu that is put there.
+    corner: Anchor,
     /// The row the arrow keys or the pointer are on.
     row: Option<usize>,
     scroll: ScrollHandle,
@@ -94,6 +96,15 @@ fn id(window: &Window) -> WindowId {
 /// Opens a menu at `at` (a mouse event's position), in place of the one that is
 /// open. Without any row that can be chosen nothing opens.
 pub fn show(at: Point<Pixels>, items: Vec<Item>, window: &mut Window, cx: &mut App) {
+    open(at, Anchor::TopLeft, items, window, cx);
+}
+
+/// Opens a menu upward from `at`, for a button at the bottom of the window.
+pub fn show_above(at: Point<Pixels>, items: Vec<Item>, window: &mut Window, cx: &mut App) {
+    open(at, Anchor::BottomLeft, items, window, cx);
+}
+
+fn open(at: Point<Pixels>, corner: Anchor, items: Vec<Item>, window: &mut Window, cx: &mut App) {
     if !items.iter().any(|i| i.enabled) {
         return close(window, cx);
     }
@@ -115,7 +126,7 @@ pub fn show(at: Point<Pixels>, items: Vec<Item>, window: &mut Window, cx: &mut A
                 window.defer(cx, close);
             }
         });
-        ContextMenu { items, at, row: None, scroll: ScrollHandle::new(), _keys, _active }
+        ContextMenu { items, at, corner, row: None, scroll: ScrollHandle::new(), _keys, _active }
     });
     cx.default_global::<Menus>().0.insert(own, menu);
     window.refresh();
@@ -225,7 +236,7 @@ impl Render for ContextMenu {
             .on_mouse_down(MouseButton::Right, away)
             .on_mouse_down(MouseButton::Middle, away)
             .on_scroll(|_, _, cx| cx.stop_propagation())
-            .child(anchored().position(self.at).snap_to_window_with_margin(px(8.)).child(
+            .child(anchored().anchor(self.corner).position(self.at).snap_to_window_with_margin(px(8.)).child(
                 // A press on the menu itself is not one beside it.
                 panel.on_any_mouse_down(|_, _, cx| cx.stop_propagation()),
             ))

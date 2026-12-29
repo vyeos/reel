@@ -14,7 +14,7 @@ The window is the video. It runs to the edges, under the controls: the picture
 isn't fitted above them, since they go away. Only One bar has room of its own.
 
 **Title bar.** At the left, the file's name. It is a button: under it are the
-full path, the picture's size and the length, Copy path and Show in folder. At
+folder, the picture's size and the length, Copy path and Show in folder. At
 the right, the update button when there is an update, then Open, Shortcuts and
 Settings. In full screen the same two parts float over the picture.
 

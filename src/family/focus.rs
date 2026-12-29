@@ -44,6 +44,7 @@ pub fn control(el: Stateful<Div>, ring: impl FnOnce(StyleRefinement) -> StyleRef
         .focus(ring)
         // GPUI would move the keys to what is clicked.
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_mouse_down(MouseButton::Right, |_, window, _| window.prevent_default())
         .on_key_down(|event, window, cx| {
             if presses(&event.keystroke) {
                 PRESSED.set(window.focused(cx));
