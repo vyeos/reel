@@ -23,7 +23,7 @@ use crate::times::format_rate;
 
 /// Between the window's bottom and the seek bar's hit area, so that the track
 /// itself is as far from it as from the sides.
-const EDGE: f32 = 4.;
+pub(super) const EDGE: f32 = 4.;
 /// Between the islands and the seek bar's hit area under them.
 pub(super) const SEEK_GAP: f32 = 4.;
 /// Between the window's sides and the controls in Cinema.
@@ -102,18 +102,18 @@ impl Player {
             .child(island().child(self.render_transport(Play::Disc, cx)))
             // As wide as its buttons at least: the sound gives way first.
             .child(side().min_w(auto()).justify_end().child(tools));
-        let seek = theme::over_picture(|| div().h(px(SEEK_H)).flex().child(self.render_seek_bar(true, cx)));
+        let seek = theme::over_picture(|| div().h(px(SEEK_H + EDGE)).flex().child(self.render_seek_bar(true, cx)));
         let all = div()
             .absolute()
             .left(px(ISLAND_GAP))
             .right(px(ISLAND_GAP))
-            .bottom(px(EDGE))
+            .bottom_0()
             .flex()
             .flex_col()
             .child(self.measure_controls(cx))
             .children(self.render_clip_island(cx))
             .child(row)
-            .child(seek.mt(px(SEEK_GAP)).occlude());
+            .child(seek.mt(px(SEEK_GAP)).mx(px(-ISLAND_GAP)).occlude());
         self.fade("controls", all)
     }
 
@@ -418,6 +418,10 @@ impl Player {
                     this.begin_drag(Drag::Volume, event.position.x, cx);
                 }),
             )
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                this.slider_hovered = *on;
+                cx.notify();
+            }))
             .child(measure(&self.volume_bounds))
             .child(
                 div()
@@ -430,7 +434,7 @@ impl Player {
             )
             .child(knob(level, H, 12., held).group_hover("volume", |s| s.opacity(1.0)))
             // One bar has the number beside it.
-            .when(self.volume_open && theme::islands(), |d| {
+            .when(self.level_shown() && theme::islands(), |d| {
                 let said = if self.muted { "Muted".into() } else { format!("{}%", (self.volume * 100.0).round()) };
                 let around = div().w(px(80.)).flex().justify_center().child(bubble().child(said));
                 let above = deferred(anchored().anchor(Anchor::BottomCenter).offset(point(px(0.), px(-8.))).child(around));

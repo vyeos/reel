@@ -219,8 +219,9 @@ pub struct Player {
     /// In Cinema the volume slider is there only while it is used, and since when it is or isn't.
     pub(crate) volume_open: bool,
     pub(crate) volume_turned: Option<Instant>,
-    /// The pointer is on it.
+    /// The pointer is on it or on Mute, and on the slider itself.
     pub(crate) volume_hovered: bool,
+    pub(crate) slider_hovered: bool,
     volume_task: Option<Task<()>>,
     /// The controls that float over the picture are shown (and in full screen
     /// the title with them).
@@ -365,6 +366,7 @@ impl Player {
             narrow: false,
             folded: false,
             volume_open: false,
+            slider_hovered: false,
             volume_turned: None,
             volume_hovered: false,
             volume_task: None,
@@ -856,6 +858,7 @@ impl Player {
 
     pub(crate) fn hover_volume(&mut self, on: bool, cx: &mut Context<Self>) {
         self.volume_hovered = on;
+        self.slider_hovered &= on;
         if on {
             self.volume_task = None;
             self.turn_volume(true, cx);
@@ -864,6 +867,12 @@ impl Player {
         } else {
             self.turn_volume(false, cx);
         }
+    }
+
+    /// Whether the volume stands over its slider: while it changes or the pointer is
+    /// on the slider, but not for a pointer on Mute, whose tooltip is there.
+    pub(crate) fn level_shown(&self) -> bool {
+        self.volume_open && (self.volume_task.is_some() || !self.volume_hovered || self.slider_hovered)
     }
 
     fn turn_volume(&mut self, open: bool, cx: &mut Context<Self>) {

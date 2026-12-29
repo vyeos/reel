@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use gpui::{prelude::*, *};
 
-use super::controls::{SEEK_GAP, knob};
+use super::controls::{EDGE, SEEK_GAP, knob};
 use super::measure;
-use crate::family::kit::{ISLAND_H, mono};
+use crate::family::kit::{ISLAND_GAP, ISLAND_H, mono};
 use crate::family::look::round;
 use crate::player::{Drag, Player};
 use crate::theme::{self, LINE, LINE_USED, SEEK_H, fs, mono_width, r};
@@ -54,35 +54,11 @@ impl Player {
             .when_some(hover.filter(|_| !held), |d, h| d.child(part(h, theme::active())))
             .child(part(fraction, played));
 
-        div()
-            .id("seek")
+        let bar = div()
             .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .size_full()
             .flex()
             .items_center()
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.press_seek_bar(event.position.x, cx);
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                let f = Player::fraction_in(this.seek_bounds.get(), event.position.x) as f32;
-                if this.seek_hover.is_none_or(|h| (h - f).abs() > 0.001) {
-                    this.seek_hover = Some(f);
-                    cx.notify();
-                }
-            }))
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !*hovered {
-                    this.seek_hover = None;
-                    cx.notify();
-                }
-            }))
             .child(measure(&self.seek_bounds))
             .when_some(clip, |d, (start, end)| {
                 // The marked part: a band around the line.
@@ -122,7 +98,38 @@ impl Player {
             })
             .when_some(if held { Some(fraction) } else { hover }, |d, h| {
                 d.child(self.render_time_bubble(h, on_picture))
-            })
+            });
+
+        div()
+            .id("seek")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .cursor_pointer()
+            // On its own at the bottom it reaches the edges of the window, so that
+            // a pointer thrown into a side or a corner is on it.
+            .when(on_picture && !theme::cinema(), |d| d.px(px(ISLAND_GAP)).pb(px(EDGE)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.press_seek_bar(event.position.x, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                let f = Player::fraction_in(this.seek_bounds.get(), event.position.x) as f32;
+                if this.seek_hover.is_none_or(|h| (h - f).abs() > 0.001) {
+                    this.seek_hover = Some(f);
+                    cx.notify();
+                }
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.seek_hover = None;
+                    cx.notify();
+                }
+            }))
+            .child(bar)
     }
 
     /// The line as thick as it should be now, growing or shrinking to it for a moment.

@@ -29,7 +29,7 @@ impl Player {
                 .flex()
                 .gap(px(5.))
                 .text_color(color)
-                .child(mono(12.).child(self.exact(range.len().max(0.0))))
+                .child(self.render_time_at(range.len().max(0.0)).font_weight(FontWeight::NORMAL))
                 .child(div().text_size(fs(12.)).child("long"))
         });
         let close = icon_button("clip-close", "close", false, !self.busy())
