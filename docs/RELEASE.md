@@ -1,12 +1,10 @@
 # Releasing
 
-How Reel is built, packaged and published, written so another desktop app
-can copy the same setup. In the examples, replace `reel`/`Reel` with the
-app's name and `vyeos/reel` with its repository.
+How Reel is built, packaged and published.
 
 ## The idea
 
-- **One tag, one release.** Pushing a tag like `v0.2.0` builds every
+- **One tag, one release.** Pushing a tag like `v1.2.3` builds every
   platform in CI, tests each installer, and publishes a GitHub release.
   Nothing is built or uploaded by hand.
 - **Fixed file names.** Each release has the same asset names, so
@@ -24,12 +22,12 @@ app's name and `vyeos/reel` with its repository.
 
 | File | Platform | What it is |
 | --- | --- | --- |
-| `<app>-windows-x64-setup.exe` | Windows | Inno Setup installer: Start menu, Open with, `PATH`, Settings > Apps entry |
-| `<app>-windows-x64.zip` | Windows | Portable: unzip and run |
-| `<app>-linux-x64.deb` | Debian, Ubuntu | nfpm package installing to `/usr` |
-| `<app>-linux-x64.rpm` | Fedora, openSUSE | Same contents as the `.deb` |
-| `<app>-linux-x64.tar.gz` | Any Linux | Binary, `.desktop` file and icon, used by `install.sh` |
-| `<app>-macos.dmg` | macOS | Universal `.app` (Apple Silicon and Intel), ad-hoc signed |
+| `reel-windows-x64-setup.exe` | Windows | Inno Setup installer: Start menu, Open with, `PATH`, Settings > Apps entry |
+| `reel-windows-x64.zip` | Windows | Portable: unzip and run |
+| `reel-linux-x64.deb` | Debian, Ubuntu | nfpm package installing to `/usr` |
+| `reel-linux-x64.rpm` | Fedora, openSUSE | Same contents as the `.deb` |
+| `reel-linux-x64.tar.gz` | Any Linux | Binary, `.desktop` file and icon, used by `install.sh` |
+| `reel-macos.dmg` | macOS | Universal `.app` (Apple Silicon and Intel), ad-hoc signed |
 
 Keep this table, the header comment in `release.yml`, the install scripts
 and the README's download links in step whenever a name changes.
@@ -39,9 +37,9 @@ and the README's download links in step whenever a name changes.
 ```
 .github/workflows/ci.yml        build and test on all three systems, every push and PR
 .github/workflows/release.yml   build, package and test; publish on a version tag
-installer/windows/<app>.iss     Inno Setup script
+installer/windows/reel.iss      Inno Setup script
 installer/linux/nfpm.yaml       .deb and .rpm definition
-assets/linux/<app>.desktop      Linux launcher entry, with MimeType= for Open With
+assets/linux/reel.desktop       Linux launcher entry, with MimeType= for Open With
 assets/brand/logo.svg           source of every icon
 assets/brand/logo-small.svg     simplified mark for 16–32 px
 assets/brand/icon-512.png       PNG for macOS and Linux
@@ -55,7 +53,7 @@ scripts/macos-bundle.sh         builds the .app from a binary
 
 - The version lives in one place: `version` in `Cargo.toml`. The workflow
   reads it from there for the installers.
-- Tags are `v` plus that version: `v0.2.0`.
+- Tags are `v` plus that version: `v1.2.3`.
 - Builds use `--locked`, so commit `Cargo.lock`.
 
 ## Cutting a release
@@ -69,8 +67,8 @@ scripts/macos-bundle.sh         builds the .app from a binary
 3. Tag and push the tag:
 
    ```sh
-   git tag v0.2.0
-   git push origin v0.2.0
+   git tag v1.2.3
+   git push origin v1.2.3
    ```
 
 4. The Release workflow builds the three platforms in parallel, tests each
@@ -121,9 +119,9 @@ distributions)
 
 **Windows (Inno Setup).**
 - Per-user by default (`PrivilegesRequired=lowest`) into
-  `%LOCALAPPDATA%\Programs\<App>`, with an all-users option in the dialog.
-- Generate the `AppId` GUID once and **never change it**: Windows uses it to
-  find the installed app and upgrade it in place.
+  `%LOCALAPPDATA%\Programs\Reel`, with an all-users option in the dialog.
+- **Never change `AppId`**: Windows uses it to find the installed Reel and
+  upgrade it in place.
 - Registers the app under Open with and Default apps for its file types,
   adds the install folder to the user's `PATH`, and an uninstall entry.
 - `CloseApplications=yes` so an update can replace a running exe.
@@ -144,11 +142,11 @@ Both are meant to be piped from the `main` branch, and running one again
 updates the app:
 
 ```powershell
-irm https://raw.githubusercontent.com/<owner>/<app>/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/vyeos/reel/main/scripts/install.ps1 | iex
 ```
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/<owner>/<app>/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/vyeos/reel/main/scripts/install.sh | sh
 ```
 
 - Download the fixed-name asset from `releases/latest/download/`.
@@ -166,11 +164,11 @@ curl -fsSL https://raw.githubusercontent.com/<owner>/<app>/main/scripts/install.
 
 ## Updates
 
-The apps update themselves from these releases (`src/family/update.rs`):
+Reel updates itself from these releases (`src/family/update.rs`):
 
 1. A few seconds after starting, then every six hours, the app asks where
-   `github.com/<repo>/releases/latest` redirects and reads the version from
-   the tag. The request goes through the system's `curl`, so the apps carry
+   `github.com/vyeos/reel/releases/latest` redirects and reads the version from
+   the tag. The request goes through the system's `curl`, so it carries
    no TLS library.
 2. If the release is newer, the app downloads the file matching how it was
    installed (the setup exe, the Windows zip, the dmg or the Linux
@@ -190,7 +188,7 @@ signature, made with a key only the owner has.
 
 Copies a package manager installed (.deb, .rpm) and development builds only
 announce a release, with a link to its page. Settings has a switch to turn
-the checks off for all three apps.
+the checks off.
 
 ## App icon
 
@@ -204,10 +202,12 @@ the checks off for all three apps.
 
 ## CI
 
-`ci.yml` runs on every push to `main` and every pull request:
-`cargo build --locked` and `cargo test --locked --bins` on Windows, Ubuntu
-22.04 and macOS, with `fail-fast: false` so one broken platform doesn't hide
-the others.
+`ci.yml` runs on every push to `main` and every pull request, on Windows, Ubuntu
+22.04 and macOS: `cargo build`, `cargo test --bins`, and `cargo test --test
+engine`, which plays files with the system's own engine. One system that fails
+doesn't stop the others. On Windows the tests that need Media Foundation, which
+takes minutes to install on the runner, are left out of pull requests that don't
+touch playback.
 
 ## Things that bit us
 

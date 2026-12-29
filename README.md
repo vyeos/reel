@@ -2,45 +2,67 @@
 
 # Reel
 
-A minimal, fast video player for the desktop, written in Rust with
-[GPUI](https://gpui.rs). Runs on Windows, macOS and Linux.
+A minimal, fast video player for Windows, macOS and Linux. The window is the
+video: the controls float over it and get out of the way, and everything has a
+key. It can also cut a clip out of a file, crop, turn, and copy a frame.
+Written in Rust with [GPUI](https://gpui.rs).
 
 <p align="center">
   <img src="docs/screenshots/playing.png" alt="Reel paused on a dusk landscape, with the seek bar and controls below" width="900">
 </p>
 
-## Features
+## What it does
 
-| Feature | Details |
-| --- | --- |
-| Open | File picker, drag and drop, `reel clip.mp4`, Open with. A file opened while Reel runs plays in the window in front; start Reel again for a second window |
-| Playback | Play/pause, seek by a step you pick in Settings (5, 10, 15 or 30 s), frame step, scrubbing with the time under the pointer. Times read to the frame (`m:ss:ff`) while paused or marking a clip |
-| Resume | Files of 5 minutes and up go on where you stopped, with **Start over** one click (`Home`) away. Can be turned off in Settings. The volume is remembered too |
-| Folder | Next and previous file in the folder (`N` / `P`) |
-| Subtitles and sound | Choose among the file's sound tracks and subtitles, or load an `.srt`: drop it on the window, pick it, or name it like the video. `S` steps through the subtitles |
-| Speed | 0.25× to 3× |
-| View | Controls that get out of the way while a video plays, full screen (`F` or `F11`; `Esc` leaves it), a right-click menu, rotate in 90° steps |
-| Crop | Drag a frame on the picture or pick an aspect ratio (`Shift C`), then Apply. Kept in saved clips, trims and frames |
-| Frames | Copy the frame on screen (`Ctrl C`) to paste it into notes or a message, or save it as a PNG (`Shift S`, or the camera button), turned and cropped as shown, at the video's own size |
-| Audio | Volume (shown as a number beside its slider), mute, mouse-wheel volume |
-| Clips | Mark a start and end (`I` / `O`, or drag the marks on the seek bar), then save that part as a new file or trim the file down to it. **Exact** cuts on the marked frames and keeps the rotation and crop you set; **Fast** copies without encoding, starting on the whole picture before the mark. A trimmed file's original goes to the Recycle Bin (Trash), and Reel asks before it replaces anything |
-| Screen | Stays on while a video plays, and may go off again once it is paused or over |
-| Shortcuts | Press `?` in the app for the full list |
-| Look | Dark or light, the accent, the fonts, the text size, the corners, and the controls on floating islands, on one bar, or right on the picture (**Cinema**) (`Ctrl ,`), for Still, Reel and Leaf together or just this one. One [theme file](docs/DESIGN.md#the-theme-file) holds it all, with any other color |
-| Updates | Looks for a new release when it starts and every six hours, downloads it in the background, and installs it when you click **Update** in the title bar. Can be turned off in Settings |
+**Playing**
 
-On macOS, Ctrl is ⌘. Full screen, shortcuts and Settings use the same keys in
-Still, Reel and Leaf.
+- Open a file with `Ctrl O`, by dropping it on the window, with Open with, or as
+  `reel clip.mp4`. It plays in the window that is there; start Reel again for a
+  second one.
+- Seek by 5, 10, 15 or 30 seconds, drag the seek bar with the time over the
+  pointer, or go frame by frame (`.` and `,`). Paused, times read to the frame.
+- Files of 5 minutes and up go on where you stopped, with **Start over** one key
+  away (`Home`). Can be turned off.
+- Next and previous file in the folder (`N`, `P`), 0.25× to 3× speed, and the
+  volume on the mouse wheel.
+- Choose the sound track and the subtitles, or load an `.srt`: drop it on the
+  window, or name it like the video. `S` steps through them.
+- The screen stays on while a video plays.
+
+**Clips and pictures**
+
+- **Clip** (`C`): set the start and the end (`I`, `O`, or drag them), then save the
+  part as a new file, or trim the file down to it. *Exact* cuts on the marked
+  frames and keeps the turn and crop you set. *Fast* copies without encoding,
+  from the whole picture before the mark. A trimmed file's original goes to the
+  Recycle Bin (Trash).
+- **Crop** (`Shift C`) by dragging a frame or with an aspect ratio, and **rotate**
+  (`R`).
+- **Copy the frame** on screen (`Ctrl C`) or save it as a PNG (`Shift S`), at the
+  video's own size.
+
+<p align="center">
+  <img src="docs/screenshots/clip.png" alt="Marking a clip: the start and the end on the seek bar, and Save clip" width="900">
+</p>
+
+**The look**
+
+- Controls on small islands, on one bar, or right on the picture (*Cinema*). Dark
+  or light, the accent, the corners, the fonts and the text size, all in Settings
+  (`Ctrl ,`). One [theme file](src/family/README.md#the-theme-file) holds it, for
+  any other color, and other apps of the same family share it if you like.
+- `?` lists every key. On macOS, Ctrl is ⌘.
 
 | Shortcuts | Speed |
 | --- | --- |
-| <img src="docs/screenshots/shortcuts.png" alt="The keyboard shortcuts over a paused video" width="440"> | <img src="docs/screenshots/speed.png" alt="The playback speed menu with 1.5x selected" width="440"> |
+| <img src="docs/screenshots/shortcuts.png" alt="The keyboard shortcuts over a paused video" width="440"> | <img src="docs/screenshots/speed.png" alt="The speed menu with 1.5x selected" width="440"> |
 
-Decoding is done by the system, in hardware where it can: Media Foundation on
-Windows, AVFoundation on macOS and GStreamer on Linux. Frames are scaled on
-the GPU to the size they're shown at before Reel reads them, so a 4K file in
-a small window costs what a small video does. Reel holds only a couple of
-frames in memory: the one on screen and the next on its way.
+**Light on the computer.** The system decodes, in hardware where it can: Media
+Foundation on Windows, AVFoundation on macOS, GStreamer on Linux. Frames are made
+at the size they are shown at, on Windows they never leave the graphics card, and
+only a few exist at a time. [How it works](docs/ARCHITECTURE.md).
+
+**Updates.** Reel looks for a new release when it starts and every six hours, and
+installs it when you click **Update** in the title bar. Can be turned off.
 
 ## Install
 
@@ -93,11 +115,14 @@ X11/Wayland ones; see [`release.yml`](.github/workflows/release.yml).
 
 ## Status
 
-Every feature works on Windows, macOS and Linux, and CI plays, seeks and saves
-clips on all three. Windows has had the most real-world use; issues welcome.
+Everything works on Windows, macOS and Linux, and CI plays, seeks and saves clips
+on all three. Windows has had the most real-world use; issues are welcome.
 
-[DESIGN.md](docs/DESIGN.md) has the design rules and
-[RELEASE.md](docs/RELEASE.md) how releases are built.
+| | |
+| --- | --- |
+| [DESIGN.md](docs/DESIGN.md) | how it looks and behaves, and why |
+| [ARCHITECTURE.md](docs/ARCHITECTURE.md) | how it works inside |
+| [RELEASE.md](docs/RELEASE.md) | how releases are built |
 
 Reel is MIT licensed, and its icons are its own. It bundles
 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) and, on macOS and
