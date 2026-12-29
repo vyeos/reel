@@ -62,8 +62,6 @@ impl Player {
                 .px(px(8.))
                 .occlude()
                 .bg(theme::elevated())
-                .border_b_1()
-                .border_color(theme::border())
                 .child(measure(left))
                 .child(self.render_name(cx))
                 .child(actions(cx))

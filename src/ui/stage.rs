@@ -10,13 +10,14 @@ use crate::assets::LOGO;
 use crate::crop::Handle;
 use crate::engine::{Command, Status};
 use crate::family::kit::{self, ISLAND_GAP, ISLAND_H, Kind, button, hint, icon, mono};
+use crate::family::look::round;
 use crate::family::menu;
 use crate::family::panel::Page;
 use crate::keys::{
     COPY_KEYS, CopyFrame, LoadSubtitles, NextFile, OPEN_KEYS, Open, PreviousFile, RotateCw, SETTINGS_KEYS, SaveFrame,
     ToggleClip, ToggleCrop, ToggleFullscreen, ToggleHelp, TogglePlay, ToggleSettings,
 };
-use crate::player::{CropDrag, FORMATS, Player, VOLUME_STEP, crop_to_screen};
+use crate::player::{CropDrag, FLASH_FOR, FORMATS, Player, crop_to_screen};
 use crate::theme::{self, fs, r};
 use crate::times::format_time;
 
@@ -29,7 +30,6 @@ impl Player {
         let editing = self.crop_edit.map(|e| (e.rect, self.shown_bounds()));
         let controls = self.controls_bounds.clone();
         let (floating, fullscreen) = (self.floating(), self.fullscreen);
-        let idle = matches!(self.snap.status, Status::Idle);
         let cursor = match (self.crop_drag, self.crop_edit) {
             (Some(CropDrag::Resize { handle: Handle::Move, .. }), _) => CursorStyle::ClosedHand,
             (Some(CropDrag::Resize { handle, .. }), _) => handle_cursor(handle),
@@ -37,7 +37,6 @@ impl Player {
             (None, Some(_)) => self.crop_hover.map_or(CursorStyle::Crosshair, handle_cursor),
             (None, None) => CursorStyle::Arrow,
         };
-        let paused = self.ready() && self.snap.has_video && self.snap.paused && !self.snap.ended && editing.is_none();
 
         div()
             .id("stage")
@@ -85,15 +84,7 @@ impl Player {
                     window.toggle_fullscreen();
                 }
             }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                let dy = match event.delta {
-                    ScrollDelta::Lines(p) => p.y,
-                    ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
-                };
-                if dy.abs() > 0.01 {
-                    this.nudge_volume(VOLUME_STEP * dy.signum() as f64, cx);
-                }
-            }))
+            .on_scroll(cx.listener(|this, event, _, cx| this.scroll_volume(event, cx)))
             // The picture is painted straight into a letterboxed rect: no image element, no
             // layout pass per frame. Prepaint also reports the on-screen size so the decoder
             // scales frames to exactly what is shown.
@@ -136,7 +127,6 @@ impl Player {
                 Status::Ready => d,
             })
             .when_some(self.flash, |d, name| d.child(render_flash(name, self.flash_gen)))
-            .when(paused, |d| d.child(render_paused(self.flash_gen)))
             .when_some(self.snap.subtitle.clone().filter(|_| editing.is_none() && self.ready()), |d, text| {
                 d.child(self.render_subtitle(&text))
             })
@@ -149,17 +139,27 @@ impl Player {
                     .when_some(self.osd.clone(), |d, text| d.child(at(top + below).child(kit::osd(text, self.osd_gen))))
             })
             .when(fullscreen, |d| d.child(self.render_title_overlay(cx)))
-            .when(floating && !idle, |d| d.child(self.render_controls(cx)))
+            .when(floating && self.has_controls(), |d| d.child(self.render_controls(cx)))
             .child(
                 // A file held over the window.
                 div()
                     .absolute()
                     .inset_0()
-                    .border_2()
-                    .border_color(gpui::transparent_black())
-                    .group_drag_over::<ExternalPaths>("stage", |s| {
-                        s.border_color(theme::accent()).bg(theme::accent_subtle())
-                    }),
+                    .p(px(ISLAND_GAP))
+                    .opacity(0.)
+                    .group_drag_over::<ExternalPaths>("stage", |s| s.opacity(1.))
+                    .child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(r(round::PANEL))
+                            .border_2()
+                            .border_color(theme::accent())
+                            .bg(theme::accent_subtle())
+                            .child(kit::island().px(px(16.)).font_weight(FontWeight::MEDIUM).child("Drop to open")),
+                    ),
             )
     }
 
@@ -199,7 +199,7 @@ impl Player {
     /// The stage less what the floating controls cover.
     fn clear_of_controls(&self) -> Div {
         let gap = px(if theme::islands() { ISLAND_GAP } else { 0. });
-        let bottom = if self.floating() { self.controls_bounds.get().size.height + gap } else { px(0.) };
+        let bottom = if self.floating() && self.has_controls() { self.controls_bounds.get().size.height + gap } else { px(0.) };
         div().absolute().top_0().left_0().right_0().bottom(bottom)
     }
 
@@ -232,6 +232,7 @@ impl Player {
                 .px(px(size * 0.4))
                 .text_center()
                 .bg(theme::subtitle_backing())
+                .rounded(r(size * 0.2))
                 .text_color(gpui::white())
                 .child(SharedString::from(line.to_string()))
         });
@@ -288,27 +289,28 @@ impl Player {
     }
 
     fn render_error(&self, message: String, cx: &mut Context<Self>) -> impl IntoElement {
-        self.clear_of_controls().child(kit::error_state(
-            "Can't play this file",
-            self.title.clone(),
-            message,
-            button("open-other", "Open another file", Kind::Primary, true)
-                .child(hint(OPEN_KEYS, Kind::Primary))
-                .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx))),
-        ))
+        let open = button("open-other", "Open another file", Kind::Primary, true)
+            .child(hint(OPEN_KEYS, Kind::Primary))
+            .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx)));
+        // The one after it may well play.
+        let next = (self.files.len() > 1).then(|| {
+            button("skip-file", "Next file", Kind::Plain, true)
+                .child(hint("N", Kind::Plain))
+                .on_click(cx.listener(|this, _, _, cx| this.step_file(1, cx)))
+        });
+        let actions = div().flex().gap(px(8.)).child(open).children(next);
+        kit::error_state("Can't play this file", self.title.clone(), message, actions)
     }
 
     fn render_audio_only(&self) -> impl IntoElement {
         let mark = div()
-            .size(px(72.))
+            .size(px(104.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(r(18.))
+            .rounded(r(round::PANEL))
             .bg(theme::fill())
-            .border_1()
-            .border_color(theme::border())
-            .child(icon("volume", 30., theme::accent()));
+            .child(icon("volume", 40., theme::text_muted()));
         let name = kit::one_line(self.title.clone())
             .mt(px(14.))
             .max_w_full()
@@ -324,52 +326,32 @@ impl Player {
                 .items_center()
                 .child(mark)
                 .child(name)
-                .child(div().mt(px(2.)).text_color(theme::text_faint()).child("Sound only")),
+                .child(div().mt(px(2.)).text_color(theme::text_faint()).child(format!("Sound only  ·  {}", self.length()))),
         )
     }
 }
 
-/// A round badge in the middle of the picture.
-fn badge(name: &str) -> Div {
-    div()
-        .size(px(64.))
+/// Play or Pause for a moment in the middle of the picture, as an answer to a click
+/// there. It doesn't stay: a video is often paused to look at the picture.
+fn render_flash(name: &'static str, generation: usize) -> impl IntoElement {
+    let badge = div()
+        .size(px(72.))
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
-        .bg(theme::elevated())
-        .border_1()
-        .border_color(theme::border_strong())
-        .shadow(theme::float_shadow())
-        .child(icon(name, 26., theme::text()))
-}
-
-fn centered(el: impl IntoElement) -> Div {
-    div().absolute().inset_0().flex().items_center().justify_center().child(el)
-}
-
-/// The pause badge, shown for as long as playback is paused.
-fn render_paused(generation: usize) -> impl IntoElement {
-    if theme::still() {
-        return centered(badge("pause"));
-    }
-    centered(badge("pause").with_animation(
-        ("paused", generation),
-        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-        |el, t| el.opacity(t),
-    ))
-}
-
-/// A brief play badge, like most players show on a click.
-fn render_flash(name: &'static str, generation: usize) -> impl IntoElement {
-    if theme::still() {
-        return centered(badge(name));
-    }
-    centered(badge(name).with_animation(
-        ("flash", generation),
-        Animation::new(Duration::from_millis(560)).with_easing(ease_out_quint()),
-        |el, t| el.size(px(64. + 14. * t)).opacity(1. - t),
-    ))
+        .bg(theme::badge())
+        .child(icon(name, 30., theme::on_badge()));
+    let badge = if theme::still() {
+        badge.into_any_element()
+    } else {
+        // There at once, and gone slowly.
+        let fade = Animation::new(FLASH_FOR).with_easing(ease_in_out);
+        badge
+            .with_animation(("flash", generation), fade, |el, t| el.size(px(72. + 12. * t)).opacity(1. - t * t))
+            .into_any_element()
+    };
+    div().absolute().inset_0().flex().items_center().justify_center().child(badge)
 }
 
 /// The largest rect with the frame's aspect ratio that fits in `bounds`, centered.

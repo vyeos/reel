@@ -10,11 +10,13 @@ use std::time::Duration;
 use gpui::{prelude::*, *};
 
 use super::measure;
+use super::seekbar::{bubble, faint};
 use crate::engine::Status;
 use crate::family::focus;
 use crate::family::kit::{
     self, ISLAND_GAP, icon, icon_button, island, menu, menu_heading, menu_row, menu_separator, mono, popover, tip,
 };
+use crate::family::look::round;
 use crate::player::{Drag, Menu, Player, SPEEDS};
 use crate::theme::{self, SEEK_H, fs, mono_width, r};
 use crate::times::format_rate;
@@ -28,6 +30,8 @@ pub(super) const SEEK_GAP: f32 = 4.;
 const CINEMA_SIDE: f32 = 20.;
 /// Cinema's volume slider, open.
 const VOLUME_W: f32 = 64.;
+/// How the speeds lie in their menu.
+pub(super) const SPEEDS_IN_ROW: isize = 3;
 
 /// How Play looks.
 #[derive(Clone, Copy, PartialEq)]
@@ -55,12 +59,21 @@ impl Player {
         let rows = clip
             .into_iter()
             .chain([self.render_seek_row(cx).into_any_element(), self.render_buttons(cx).into_any_element()]);
-        let bar = div().flex().flex_col().px(px(8.)).py(px(5.)).border_t_1().border_color(theme::border()).children(rows);
+        let bar = div()
+            .id("controls")
+            .flex()
+            .flex_col()
+            .px(px(8.))
+            .pt(px(4.))
+            .pb(px(6.))
+            // Over the picture the stage hears it.
+            .when(!self.fullscreen, |d| d.on_scroll(cx.listener(|this, event, _, cx| this.scroll_volume(event, cx))))
+            .children(rows);
         if !self.fullscreen {
             return bar.flex_none().into_any_element();
         }
-        let over = bar.absolute().left_0().right_0().bottom_0().occlude().bg(theme::elevated());
-        self.fade("controls", over.child(self.measure_controls(cx)))
+        let over = div().absolute().left_0().right_0().bottom_0().occlude().bg(theme::elevated());
+        self.fade("controls", over.child(bar).child(self.measure_controls(cx)))
     }
 
     /// Sound and time, playing, and the tools, each on an island, over a seek
@@ -70,8 +83,16 @@ impl Player {
         let sound = island()
             .min_w_0()
             .child(self.render_mute(cx))
-            .child(div().w(px(84.)).min_w(px(24.)).flex().child(self.render_volume_slider(cx)))
-            .child(self.render_time().ml(px(6.)).mr(px(8.)));
+            .child(
+                div()
+                    .id("sound")
+                    .w(px(80.))
+                    .min_w(px(24.))
+                    .flex()
+                    .on_hover(cx.listener(|this, on: &bool, _, cx| this.hover_volume(*on, cx)))
+                    .child(self.render_volume_slider(cx)),
+            )
+            .child(self.render_time().ml(px(12.)).mr(px(9.)));
         let tools = island().child(self.render_speed(cx)).children(self.render_tools(cx));
         let row = div()
             .flex()
@@ -131,20 +152,18 @@ impl Player {
     /// The clip's row, on an island of its own over the other controls.
     fn render_clip_island(&self, cx: &mut Context<Self>) -> Option<Div> {
         let row = self.clip_row_shown().then(|| self.render_clip_row(cx))?;
-        let island = island().min_w_0().max_w(px(theme::CLIP_W)).child(row.flex_1().min_w_0());
+        let island = island().relative().min_w_0().max_w(px(theme::CLIP_W)).child(row.flex_1().min_w_0());
         Some(div().mb(px(8.)).flex().justify_center().child(island))
     }
 
     /// "0:15 / 0:30", or only the first where there is little room.
     fn render_time(&self) -> Div {
-        let (now, length) = (self.clock(self.position()), self.clock(self.snap.duration));
+        let length = self.length();
         // Never narrower than the length, so nothing moves while the time runs.
-        let width = mono_width(length.chars().count().max(now.chars().count()), 11.5);
-        let time = mono(11.5).flex().flex_none().whitespace_nowrap();
-        let time = time.child(div().flex_none().w(width).text_right().child(now));
-        time.when(!self.folded, |d| {
-            d.child(div().flex_none().text_color(theme::text_faint()).child(format!("\u{a0}/\u{a0}{length}")))
-        })
+        let missing = length.chars().count().saturating_sub(self.clock_parts(self.position()).0.chars().count());
+        self.render_time_at(self.position())
+            .pl(mono_width(missing, 12.) - px(1.))
+            .when(!self.folded, |d| d.child(faint(format!("\u{a0}/\u{a0}{length}"))))
     }
 
     /// What is at the right after the speed: the tracks, the tools and full
@@ -152,7 +171,10 @@ impl Player {
     fn render_tools(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tracks = self.has_tracks().then(|| self.render_tracks(cx).into_any_element());
         let tools = if self.folded { vec![self.render_tools_menu(cx).into_any_element()] } else { self.tool_buttons(cx) };
-        tracks.into_iter().chain(tools).chain([self.render_fullscreen(cx).into_any_element()]).collect()
+        // What plays, what is done to it, and the window are apart from each other.
+        let apart = || kit::divider().into_any_element();
+        let screen = self.render_fullscreen(cx).into_any_element();
+        tracks.into_iter().chain([apart()]).chain(tools).chain([apart(), screen]).collect()
     }
 
     fn render_buttons(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -171,6 +193,7 @@ impl Player {
             .justify_end()
             .gap(px(2.))
             .children(self.tool_buttons(cx))
+            .child(kit::divider())
             .child(self.render_fullscreen(cx));
         div()
             .h(px(theme::BUTTONS_H))
@@ -281,7 +304,7 @@ impl Player {
                 .bg(theme::text())
                 .when(!opening, |d| d.hover(|s| s.opacity(0.88))),
             Play::Large => play_button(name, theme::CINEMA_H, 24., theme::text(), !opening)
-                .rounded(r(12.))
+                .rounded(r(round::CARD))
                 .when(!opening, |d| d.hover(|s| s.bg(theme::hover()))),
         };
         let play = play
@@ -369,7 +392,7 @@ impl Player {
             .items_center()
             .child(self.render_mute(cx))
             .child(self.render_volume_slider(cx))
-            .when(!self.narrow, |d| d.child(level))
+            .map(|d| if self.narrow { d.pr(px(10.)) } else { d.child(level) })
     }
 
     fn render_volume_slider(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -405,7 +428,14 @@ impl Player {
                     .bg(theme::track())
                     .child(part.bg(theme::text_muted())),
             )
-            .child(knob(level, H, held).group_hover("volume", |s| s.opacity(1.0)))
+            .child(knob(level, H, 12., held).group_hover("volume", |s| s.opacity(1.0)))
+            // One bar has the number beside it.
+            .when(self.volume_open && theme::islands(), |d| {
+                let said = if self.muted { "Muted".into() } else { format!("{}%", (self.volume * 100.0).round()) };
+                let around = div().w(px(80.)).flex().justify_center().child(bubble().child(said));
+                let above = deferred(anchored().anchor(Anchor::BottomCenter).offset(point(px(0.), px(-8.))).child(around));
+                d.child(div().absolute().top_0().left(relative(level)).child(above))
+            })
     }
 
     fn render_speed(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -418,7 +448,7 @@ impl Player {
             .flex()
             .items_center()
             .gap(px(6.))
-            .rounded(r(9.))
+            .rounded(r(round::ROW))
             .cursor_pointer()
             .font_family(theme::mono_font())
             .text_size(fs(11.5))
@@ -436,16 +466,49 @@ impl Player {
             .child(format_rate(rate));
 
         div().relative().flex_none().child(current).when(open, |d| {
-            let menu = Self::menu_keys(menu("speed-menu"), cx);
-            let choices = SPEEDS.iter().rev().enumerate().map(|(i, &speed)| {
-                let label = if speed == 1.0 { "1× Normal".to_string() } else { format_rate(speed) };
-                let row = menu_row(("speed", i), label, Some((speed - rate).abs() < 1e-6), true, None);
-                self.menu_choice(1 + i, row).on_click(cx.listener(move |this, _, _, cx| {
+            let choice = |i: usize, speed: f64| {
+                let on = (speed - rate).abs() < 1e-6;
+                let choice = focus::control(div().id(("speed", i)), focus::ring(0., 0.))
+                    .flex_1()
+                    .h(px(34.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(r(round::ROW))
+                    .cursor_pointer()
+                    .font_family(theme::mono_font())
+                    .text_size(fs(12.5))
+                    .map(|d| match on {
+                        true => d.bg(theme::active()).font_weight(FontWeight::MEDIUM),
+                        false => d
+                            .text_color(theme::text_muted())
+                            .hover(|s| s.bg(theme::hover()).text_color(theme::text())),
+                    })
+                    .active(|s| s.bg(theme::active()))
+                    .child(format_rate(speed));
+                self.menu_choice(i, choice).on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
                     this.set_rate(speed, cx);
                 }))
-            });
-            let menu = menu.min_w(px(170.)).child(menu_heading("Playback speed")).children(choices);
+            };
+            let row = SPEEDS_IN_ROW as usize;
+            let rows: Vec<_> = SPEEDS
+                .chunks(row)
+                .enumerate()
+                .map(|(at, speeds)| {
+                    let speeds = speeds.iter().enumerate().map(|(i, &speed)| choice(at * row + i, speed));
+                    div().flex().gap(px(4.)).children(speeds)
+                })
+                .collect();
+            let head = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .pr(px(4.))
+                .pb(px(4.))
+                .child(menu_heading("Speed"))
+                .child(kit::keys("[ / ]"));
+            let menu = Self::menu_keys(menu("speed-menu"), cx).w(fs(212.)).gap(px(4.)).child(head).children(rows);
             d.child(popover(Anchor::TopLeft, Anchor::BottomLeft, menu))
         })
     }
@@ -532,7 +595,7 @@ impl Player {
     pub(super) fn step_menu(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let rows = match self.menu {
             None => return false,
-            Some(Menu::Speed) => (1..=SPEEDS.len()).collect(),
+            Some(Menu::Speed) => (0..SPEEDS.len()).collect(),
             Some(Menu::Tracks) => {
                 let readable: Vec<bool> = self.snap.subtitle_tracks.iter().map(|t| t.readable).collect();
                 track_rows(self.snap.audio_tracks.len(), &readable)
@@ -545,6 +608,21 @@ impl Player {
         if self.menu == Some(Menu::Tracks) {
             self.menu_scroll.scroll_to_item(at);
         }
+        self.menu_focus.focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// The arrows in the speed menu, which has rows of [`SPEEDS_IN_ROW`]: from the
+    /// speed there is now, and no further than the first and the last.
+    pub(super) fn step_speeds(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.menu != Some(Menu::Speed) {
+            return false;
+        }
+        let now = SPEEDS.iter().position(|s| (s - self.rate).abs() < 1e-6).unwrap_or(0);
+        let from = self.menu_at.filter(|_| self.menu_focus.is_focused(window)).unwrap_or(now);
+        let to = from.checked_add_signed(step).filter(|to| *to < SPEEDS.len());
+        self.menu_at = Some(to.unwrap_or(from));
         self.menu_focus.focus(window, cx);
         cx.notify();
         true
@@ -596,21 +674,20 @@ fn next_row(rows: &[usize], from: Option<usize>, step: isize) -> usize {
     rows[next.rem_euclid(count) as usize]
 }
 
-/// A slider's round white knob at `at` (0 to 1) of a slider `height` tall:
-/// shown while `held`, and by the caller under the pointer.
-pub(super) fn knob(at: f32, height: f32, held: bool) -> Div {
-    const SIZE: f32 = 12.;
+/// A slider's round white knob at `at` (0 to 1) of a slider `height` tall.
+/// Not `shown`, the caller may still show it under the pointer.
+pub(super) fn knob(at: f32, height: f32, size: f32, shown: bool) -> Div {
     div()
         .absolute()
-        .top(px((height - SIZE) / 2.))
+        .top(px((height - size) / 2.))
         .left(relative(at))
-        .ml(px(-SIZE / 2.))
-        .size(px(SIZE))
+        .ml(px(-size / 2.))
+        .size(px(size))
         .rounded(theme::pill())
         .bg(gpui::white())
         .border_1()
         .border_color(theme::knob_edge())
-        .opacity(if held { 1.0 } else { 0.0 })
+        .opacity(if shown { 1.0 } else { 0.0 })
 }
 
 #[cfg(test)]

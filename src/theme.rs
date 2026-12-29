@@ -1,7 +1,7 @@
 //! The shared look ([`crate::family::look`]), and what is Reel's own: its
 //! accent, the colors drawn over a picture, and the sizes of its controls.
 
-use gpui::{Hsla, Pixels, black, px, rgba, white};
+use gpui::{BoxShadow, Hsla, Pixels, black, point, px, rgba, white};
 
 pub use crate::family::look::*;
 
@@ -12,6 +12,9 @@ pub const ACCENT: u32 = 0xe8853d;
 pub const CLIP_W: f32 = 880.;
 /// The controls' rows: the seek bar and the buttons.
 pub const SEEK_H: f32 = 24.;
+/// The seek bar's line at rest, and under the pointer or with clip marks on it.
+pub const LINE: f32 = 4.;
+pub const LINE_USED: f32 = 8.;
 pub const BUTTONS_H: f32 = 34.;
 /// The buttons right on the picture: as tall as Play is there.
 pub const CINEMA_H: f32 = 42.;
@@ -41,13 +44,27 @@ pub fn subtitle_backing() -> Hsla {
     black().opacity(0.6)
 }
 
-/// The seek bar's track right on the picture, and the edge around it that
+/// The seek bar's track right on the picture, and the shadow around it that
 /// makes it stand out on a bright one.
 pub fn picture_track() -> Hsla {
-    white().opacity(0.38)
+    white().opacity(0.36)
 }
-pub fn picture_edge() -> Hsla {
-    black().opacity(0.34)
+pub fn picture_shadow() -> Vec<BoxShadow> {
+    let shadow = BoxShadow {
+        color: black().opacity(0.45),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(5.),
+        spread_radius: px(0.),
+        inset: false,
+    };
+    vec![shadow]
+}
+/// The disc behind Play and Pause in the middle of the picture, and what is on it.
+pub fn badge() -> Hsla {
+    black().opacity(0.5)
+}
+pub fn on_badge() -> Hsla {
+    white()
 }
 /// The darkest the picture gets under the controls and the title in Cinema.
 pub fn cinema_shade() -> Hsla {

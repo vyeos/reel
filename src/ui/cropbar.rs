@@ -4,7 +4,7 @@
 use gpui::{prelude::*, *};
 
 use crate::crop::{Aspect, Handle, Rect};
-use crate::family::kit::{self, ISLAND_GAP, ISLAND_H, Kind, button, chip, group, icon_button, mono, tip};
+use crate::family::kit::{self, ISLAND_GAP, ISLAND_H, Kind, button, group, icon_button, mono, segment, segments, tip};
 use crate::player::{CropEdit, Player};
 use crate::theme::{self, mono_width};
 
@@ -16,13 +16,14 @@ impl Player {
     pub(super) fn render_crop_bar(&self, edit: CropEdit, cx: &mut Context<Self>) -> AnyElement {
         let turns = !matches!(edit.aspect, Aspect::Free | Aspect::Square);
         let ratios = group()
-            .children(Aspect::ALL.iter().map(|&aspect| {
-                chip(SharedString::from(format!("aspect-{aspect:?}")), aspect.label(edit.portrait), edit.aspect == aspect)
+            .gap(px(4.))
+            .child(segments().children(Aspect::ALL.iter().map(|&aspect| {
+                segment(SharedString::from(format!("aspect-{aspect:?}")), aspect.label(edit.portrait), edit.aspect == aspect)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let portrait = this.crop_edit.is_some_and(|e| e.portrait);
                         this.set_aspect(aspect, portrait, cx);
                     }))
-            }))
+            })))
             .child(
                 icon_button("aspect-swap", "swap", false, turns)
                     .tooltip(tip("Portrait / landscape", Some("X")))

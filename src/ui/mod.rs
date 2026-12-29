@@ -22,16 +22,18 @@ mod seekbar;
 mod stage;
 mod titlebar;
 
+use controls::SPEEDS_IN_ROW;
+
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{prelude::*, *};
 
-use crate::engine::{Command, Status};
+use crate::engine::Command;
 use crate::family::{kit, panel::Page};
 use crate::keys::*;
-use crate::player::{Answer, Player, VOLUME_STEP};
+use crate::player::{Answer, Drag, Player, VOLUME_STEP};
 use crate::theme;
 
 impl Render for Player {
@@ -39,8 +41,8 @@ impl Render for Player {
         self.prepare_frame(window, cx);
 
         let fullscreen = self.fullscreen;
-        // A bar of their own, unless nothing is open to control.
-        let bar = !self.floating() && !matches!(self.snap.status, Status::Idle);
+        // A bar of their own, unless there is nothing to control.
+        let bar = !self.floating() && self.has_controls();
         let this = cx.entity().downgrade();
 
         let searching = self.settings_open && self.settings.read(cx).typing();
@@ -57,15 +59,23 @@ impl Render for Player {
             })
             .on_action(cx.listener(|this, _: &Open, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle_play(cx)))
-            .on_action(cx.listener(|this, _: &SeekBack, _, cx| this.seek_step(-1.0, cx)))
-            .on_action(cx.listener(|this, _: &SeekForward, _, cx| this.seek_step(1.0, cx)))
+            .on_action(cx.listener(|this, _: &SeekBack, window, cx| {
+                if !this.step_speeds(-1, window, cx) {
+                    this.seek_step(-1.0, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SeekForward, window, cx| {
+                if !this.step_speeds(1, window, cx) {
+                    this.seek_step(1.0, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &VolumeUp, window, cx| {
-                if !this.step_menu(-1, window, cx) {
+                if !this.step_speeds(-SPEEDS_IN_ROW, window, cx) && !this.step_menu(-1, window, cx) {
                     this.nudge_volume(VOLUME_STEP, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &VolumeDown, window, cx| {
-                if !this.step_menu(1, window, cx) {
+                if !this.step_speeds(SPEEDS_IN_ROW, window, cx) && !this.step_menu(1, window, cx) {
                     this.nudge_volume(-VOLUME_STEP, cx);
                 }
             }))
@@ -218,9 +228,15 @@ impl Player {
         self.engine.painted();
 
         self.keep_chrome(window, cx);
+        self.clock_is_drawn();
+        let used = self.seek_hover.is_some() || matches!(self.drag, Some(Drag::Seek | Drag::ClipStart | Drag::ClipEnd));
+        if self.seek_used != used {
+            self.seek_used = used;
+            self.seek_turned = Some(Instant::now());
+        }
         let width = window.viewport_size().width;
         self.narrow = width < theme::fs(660.);
-        self.folded = width < theme::fs(800.);
+        self.folded = width < theme::fs(840.);
 
         let title = if self.title.is_empty() { SharedString::from("Reel") } else { self.title.clone() };
         if title != self.window_title {

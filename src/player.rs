@@ -42,8 +42,13 @@ const VOLUME_SHOWN: Duration = Duration::from_millis(1500);
 /// How long a message stays; one that says something went wrong is longer to read.
 const OSD_FOR: Duration = Duration::from_millis(1200);
 const OSD_ERROR_FOR: Duration = Duration::from_millis(4500);
+/// How long Play or Pause shows in the middle of the picture.
+pub(crate) const FLASH_FOR: Duration = Duration::from_millis(550);
 /// How long "Start over" is offered after a long video went on where it was left.
 const RESUMED_FOR: Duration = Duration::from_secs(8);
+/// While a video plays the clock and the seek bar are drawn again this often at
+/// most, and otherwise only when they would look different.
+const CLOCK_EVERY: Duration = Duration::from_millis(66);
 /// How often the place in a long video is noted while it plays, in case Reel never gets to close it.
 const PLACE_EVERY: Duration = Duration::from_secs(30);
 #[cfg(windows)]
@@ -59,6 +64,11 @@ pub(crate) enum Drag {
     Volume,
     ClipStart,
     ClipEnd,
+}
+
+/// Where the frames (or hundredths) start in a time from [`format_exact`].
+pub(crate) fn frames_at(time: &str) -> usize {
+    time.rfind([':', '.']).unwrap_or(time.len())
 }
 
 fn is_subtitles(path: &Path) -> bool {
@@ -139,6 +149,11 @@ pub struct Player {
     pub(crate) drag: Option<Drag>,
     scrub: Option<f64>,
     pub(crate) seek_hover: Option<f32>,
+    /// The seek bar is thicker while it is used, and since when it is or isn't.
+    pub(crate) seek_used: bool,
+    pub(crate) seek_turned: Option<Instant>,
+    /// What the clock and the seek bar showed as they were drawn last, and when that was.
+    clock_drawn: Option<((u64, i64), Instant)>,
     pub(crate) seek_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) volume_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) viewport: Rc<Cell<(u32, u32)>>,
@@ -215,6 +230,10 @@ pub struct Player {
     could_hide: bool,
     /// Where the pointer was last, while it is over the window.
     pointer: Option<Point<Pixels>>,
+    /// Where the clip's row was drawn last.
+    pub(crate) clip_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Scrolling that didn't come to a whole percent of volume yet.
+    scrolled: f32,
     /// Where the controls were drawn last, and the two ends of the title in full screen.
     pub(crate) controls_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) title_bounds: [Rc<Cell<Bounds<Pixels>>>; 2],
@@ -302,6 +321,9 @@ impl Player {
             drag: None,
             scrub: None,
             seek_hover: None,
+            seek_used: false,
+            seek_turned: None,
+            clock_drawn: None,
             seek_bounds: Rc::default(),
             volume_bounds: Rc::default(),
             viewport: Rc::default(),
@@ -350,6 +372,8 @@ impl Player {
             chrome_gen: 0,
             could_hide: false,
             pointer: None,
+            clip_bounds: Rc::default(),
+            scrolled: 0.,
             controls_bounds: Rc::default(),
             title_bounds: Default::default(),
             hide_task: None,
@@ -416,7 +440,9 @@ impl Player {
         if self.card_failed.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
         }
-        if self.chrome_visible || !self.can_hide() {
+        // The controls show nothing that moves but the clock. Hidden ones may have to come back.
+        let resting = if self.chrome_visible || !self.floating() { !self.clock_due() } else { self.can_hide() };
+        if !resting {
             return false;
         }
         // The clock moved but no frame came.
@@ -425,7 +451,12 @@ impl Player {
         }
         let Some(image) = self.image.clone() else { return false };
         let engine = self.engine.shared.clone();
+        let pointer_in = self.pointer.is_some();
         let swapped = self.window.update(cx, |_, window, _| {
+            // The pointer left: that is noticed while drawing (see `keep_chrome`).
+            if pointer_in && !window.is_window_hovered() {
+                return false;
+            }
             let swapped = image.swap_in(window);
             if swapped {
                 // As when it draws: a hidden window never gets to this.
@@ -435,6 +466,27 @@ impl Player {
         });
         self.image_painted = swapped.unwrap_or(false);
         self.image_painted
+    }
+
+    /// What the clock and the seek bar show: the second (or the moment, when frames
+    /// are shown) and how many pixels of the bar are filled.
+    fn clock_state(&self) -> (u64, i64) {
+        let at = self.position().max(0.0);
+        let moment = if self.to_the_frame() { at * 1000.0 } else { at };
+        let filled = at / self.snap.duration.max(0.001) * f64::from(f32::from(self.seek_bounds.get().size.width)) * 2.0;
+        (moment as u64, filled as i64)
+    }
+
+    /// Whether the clock or the seek bar should be drawn again.
+    fn clock_due(&self) -> bool {
+        let Some((drawn, at)) = self.clock_drawn else { return true };
+        let now = self.clock_state();
+        now.0 != drawn.0 || now.1 != drawn.1 && at.elapsed() >= CLOCK_EVERY
+    }
+
+    /// Notes what a render is about to show.
+    pub(crate) fn clock_is_drawn(&mut self) {
+        self.clock_drawn = Some((self.clock_state(), Instant::now()));
     }
 
     /// Lets go of the frame on screen. It is free again once nothing refers to
@@ -473,6 +525,25 @@ impl Player {
         } else {
             format_time(at_most(seconds, self.snap.duration), self.snap.duration)
         }
+    }
+
+    /// [`Self::clock`] in two parts: up to the seconds, and the frames after them
+    /// (empty while they don't matter), which are drawn fainter so that `0:14:23`
+    /// doesn't read as fourteen minutes.
+    pub(crate) fn clock_parts(&self, seconds: f64) -> (String, String) {
+        let mut time = self.clock(seconds);
+        let frames = if self.to_the_frame() { time.split_off(frames_at(&time)) } else { String::new() };
+        (time, frames)
+    }
+
+    /// How long the file is. To the second: only a place in it needs frames.
+    pub(crate) fn length(&self) -> String {
+        format_time(self.snap.duration, self.snap.duration)
+    }
+
+    /// Whether there is something to control.
+    pub(crate) fn has_controls(&self) -> bool {
+        !matches!(self.snap.status, Status::Idle | Status::Error(_))
     }
 
     /// Files that were dropped or picked: the first video or sound opens, and
@@ -692,9 +763,7 @@ impl Player {
         if self.playing() {
             self.engine.send(Command::Pause);
             self.snap.paused = true;
-            // The pause badge stays up while paused: no flash on top of it.
-            self.flash = None;
-            self.flash_gen += 1;
+            self.show_flash("pause", cx);
             self.reveal_chrome(cx);
         } else {
             self.engine.send(Command::Play);
@@ -740,6 +809,20 @@ impl Player {
         self.set_volume(target, cx);
         self.show_volume(cx);
         self.reveal_chrome(cx);
+    }
+
+    /// The wheel over the picture or the controls. A notch is one step; a touchpad
+    /// sends many small parts of one, which add up.
+    pub(crate) fn scroll_volume(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let lines = match event.delta {
+            ScrollDelta::Lines(p) => p.y,
+            ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
+        };
+        let percent;
+        (percent, self.scrolled) = scrolled_percent(self.scrolled, lines);
+        if percent != 0 {
+            self.nudge_volume(f64::from(percent) / 100.0, cx);
+        }
     }
 
     pub(crate) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
@@ -1107,7 +1190,7 @@ impl Player {
         self.flash_gen += 1;
         let generation = self.flash_gen;
         self.flash_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(600)).await;
+            cx.background_executor().timer(FLASH_FOR).await;
             this.update(cx, |player, cx| {
                 if player.flash_gen == generation {
                     player.flash = None;
@@ -1305,6 +1388,23 @@ impl Player {
     }
 }
 
+/// How many percent of volume `lines` of scrolling come to, with what was `left`
+/// from before, and what is left now. Three lines are a notch of most wheels, and
+/// a whole step; so is any whole number of lines, for the wheels set to another.
+fn scrolled_percent(left: f32, lines: f32) -> (i32, f32) {
+    let step = VOLUME_STEP as f32 * 100.;
+    if lines == 0. {
+        return (0, left);
+    }
+    if lines.fract() == 0. {
+        return ((step * lines.signum()) as i32, 0.);
+    }
+    // Turning round starts afresh.
+    let left = if left * lines < 0. { 0. } else { left };
+    let sum = left + (lines / 3.).clamp(-1., 1.) * step;
+    (sum.trunc() as i32, sum.fract())
+}
+
 fn to_f32(p: Point<Pixels>) -> (f32, f32) {
     (f32::from(p.x), f32::from(p.y))
 }
@@ -1330,7 +1430,28 @@ fn screen_to_image(point: Point<Pixels>, picture: Bounds<Pixels>, bounds: (f32, 
 
 #[cfg(test)]
 mod tests {
-    use super::ClipRange;
+    use super::{ClipRange, frames_at, scrolled_percent};
+
+    #[test]
+    fn a_touchpad_adds_up_to_what_a_wheel_does() {
+        assert_eq!(scrolled_percent(0., 3.), (5, 0.));
+        assert_eq!(scrolled_percent(0., -1.), (-5, 0.), "a wheel set to one line");
+        let (mut left, mut sum) = (0., 0);
+        for _ in 0..24 {
+            let (percent, rest) = scrolled_percent(left, 0.125);
+            (left, sum) = (rest, sum + percent);
+        }
+        assert_eq!((sum, left.abs() < 0.01), (5, true), "24 parts of a notch are one step");
+        assert_eq!(scrolled_percent(0.9, -0.3).0, 0, "turning round starts afresh");
+        assert_eq!(scrolled_percent(0.5, 0.), (0, 0.5), "sideways");
+    }
+
+    #[test]
+    fn frames_come_after_the_last_mark() {
+        for (time, seconds) in [("0:12:05", "0:12"), ("1:02:05:15", "1:02:05"), ("0:01.50", "0:01")] {
+            assert_eq!(&time[..frames_at(time)], seconds);
+        }
+    }
 
     #[test]
     fn marks_never_cross() {
