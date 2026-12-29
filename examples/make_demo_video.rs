@@ -1,7 +1,7 @@
 //! Writes the procedural dusk clip the README screenshots were taken with
 //! (Windows only, through Media Foundation; no external tools needed).
 //!
-//! cargo run --release --example make_demo_video -- dusk.mp4
+//! cargo run --release --example make_demo_video -- dusk.mp4 [seconds]
 
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -10,11 +10,13 @@ use windows::core::HSTRING;
 const W: u32 = 1920;
 const H: u32 = 1080;
 const FPS: u32 = 24;
+/// Unless a second argument says otherwise.
 const SECONDS: u32 = 30;
 
 fn main() -> windows::core::Result<()> {
     let out = std::env::args().nth(1).unwrap_or_else(|| "dusk.mp4".into());
     let out = std::path::absolute(&out).unwrap();
+    let seconds = std::env::args().nth(2).map_or(SECONDS, |s| s.parse().expect("seconds as a whole number"));
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
@@ -41,7 +43,7 @@ fn main() -> windows::core::Result<()> {
         writer.SetInputMediaType(stream, &input, None)?;
         writer.BeginWriting()?;
 
-        let frames = FPS * SECONDS;
+        let frames = FPS * seconds;
         let duration = 10_000_000i64 / FPS as i64;
         let len = W * H * 4;
         for i in 0..frames {
@@ -107,13 +109,14 @@ fn draw(px: &mut [u32], t: f32) {
         (0.86, 0.10, 6.0, 4.2, 0.14, hex(0x17131d)),
     ];
 
-    for x in 0..W {
-        let gx = x as f32 / w;
-        let ridges: Vec<f32> =
-            layers.iter().map(|&(base, amp, freq, seed, speed, _)| ridge(gx, base, amp, freq, seed, t * speed * 6.0)).collect();
-
-        for y in 0..H {
-            let gy = y as f32 / h;
+    let ridges: Vec<[f32; 3]> = (0..W)
+        .map(|x| layers.map(|(base, amp, freq, seed, speed, _)| ridge(x as f32 / w, base, amp, freq, seed, t * speed * 6.0)))
+        .collect();
+    let row = |y: u32, line: &mut [u32]| {
+        let gy = y as f32 / h;
+        for (x, (pixel, ridges)) in line.iter_mut().zip(&ridges).enumerate() {
+            let x = x as u32;
+            let gx = x as f32 / w;
 
             // Sky: deep blue at the top, violet, then a warm band at the horizon.
             let mut c = if gy < 0.35 {
@@ -152,7 +155,20 @@ fn draw(px: &mut [u32], t: f32) {
             let vy = gy - 0.5;
             let v = 1.0 - (vx * vx + vy * vy) * 0.55;
             let out = |ch: f32| (ch * v).clamp(0.0, 255.0) as u32;
-            px[(y * W + x) as usize] = (out(c[0]) << 16) | (out(c[1]) << 8) | out(c[2]);
+            *pixel = (out(c[0]) << 16) | (out(c[1]) << 8) | out(c[2]);
         }
-    }
+    };
+    // A few rows at a time on every other core: the encoder has the rest.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+    let rows = H.div_ceil(threads as u32);
+    std::thread::scope(|scope| {
+        for (part, lines) in px.chunks_mut((rows * W) as usize).enumerate() {
+            let row = &row;
+            scope.spawn(move || {
+                for (i, line) in lines.chunks_mut(W as usize).enumerate() {
+                    row(part as u32 * rows + i as u32, line);
+                }
+            });
+        }
+    });
 }

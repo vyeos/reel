@@ -87,6 +87,7 @@ pub struct Report {
 
 pub enum Outcome {
     /// The clip is written, checked and in place.
+    #[cfg_attr(not(test), allow(dead_code))] // What was kept is for the tests.
     Done(Report),
     Cancelled,
     Failed(String),
