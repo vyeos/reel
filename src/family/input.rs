@@ -2,7 +2,7 @@
 //! app needs one for (Leaf's find box, page number and password).
 //!
 //! Ported from GPUI's own text-input example (`examples/input.rs` in gpui
-//! 0.2.2), with more on top: the house field around it, a placeholder,
+//! 0.2.2, kept up to date), with more on top: the house field around it, a placeholder,
 //! horizontal scrolling for long text, masking for passwords, Enter / Shift
 //! Enter, and events for the owner ([`InputEvent`]).
 //!
@@ -15,7 +15,7 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Div, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style,
-    Subscription, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px,
+    Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px,
     relative, size,
 };
 use unicode_segmentation::*;
@@ -55,10 +55,10 @@ pub fn bind_input_keys(cx: &mut App) {
         KeyBinding::new("right", Right, ctx),
         KeyBinding::new("shift-left", SelectLeft, ctx),
         KeyBinding::new("shift-right", SelectRight, ctx),
-        KeyBinding::new("secondary-a", SelectAll, ctx),
-        KeyBinding::new("secondary-v", Paste, ctx),
-        KeyBinding::new("secondary-c", Copy, ctx),
-        KeyBinding::new("secondary-x", Cut, ctx),
+        KeyBinding::new(secondary!("a"), SelectAll, ctx),
+        KeyBinding::new(secondary!("v"), Paste, ctx),
+        KeyBinding::new(secondary!("c"), Copy, ctx),
+        KeyBinding::new(secondary!("x"), Cut, ctx),
         KeyBinding::new("home", Home, ctx),
         KeyBinding::new("end", End, ctx),
         KeyBinding::new("enter", Submit, ctx),
@@ -481,14 +481,6 @@ struct PrepaintState {
     scroll_x: Pixels,
 }
 
-impl IntoElement for TextElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -616,7 +608,7 @@ impl Element for TextElement {
             if let Some(selection) = prepaint.selection.take() {
                 window.paint_quad(selection)
             }
-            line.paint(point(bounds.left() - scroll_x, bounds.top()), window.line_height(), window, cx).unwrap();
+            line.paint(point(bounds.left() - scroll_x, bounds.top()), window.line_height(), TextAlign::Left, None, window, cx).unwrap();
 
             if focus_handle.is_focused(window)
                 && let Some(cursor) = prepaint.cursor.take()
@@ -680,7 +672,7 @@ pub fn field_around(input: &Entity<TextInput>, window: &Window, cx: &App) -> Div
     let focus = input.focus_handle(cx);
     kit::field(focus.is_focused(window))
         .cursor(CursorStyle::IBeam)
-        .on_mouse_down(MouseButton::Left, move |_, window, _| focus.focus(window))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| focus.focus(window, cx))
 }
 
 impl Focusable for TextInput {

@@ -3,6 +3,7 @@
 use gpui::{App, KeyBinding, actions};
 
 use crate::family::panel::Shortcuts;
+use crate::family::secondary;
 
 actions!(
     player,
@@ -132,20 +133,20 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(".", FrameStep, ctx),
         KeyBinding::new(",", FrameBack, ctx),
         KeyBinding::new("home", Restart, ctx),
-        KeyBinding::new("secondary-o", Open, ctx),
+        KeyBinding::new(secondary!("o"), Open, ctx),
         KeyBinding::new("shift-/", ToggleHelp, over),
         KeyBinding::new("?", ToggleHelp, over),
-        KeyBinding::new("secondary-,", ToggleSettings, over),
+        KeyBinding::new(secondary!(","), ToggleSettings, over),
         KeyBinding::new("c", ToggleClip, ctx),
         KeyBinding::new("i", MarkStart, ctx),
         KeyBinding::new("o", MarkEnd, ctx),
-        KeyBinding::new("secondary-s", SaveClip, ctx),
-        KeyBinding::new("secondary-t", TrimFile, ctx),
+        KeyBinding::new(secondary!("s"), SaveClip, ctx),
+        KeyBinding::new(secondary!("t"), TrimFile, ctx),
         KeyBinding::new("n", NextFile, ctx),
         KeyBinding::new("p", PreviousFile, ctx),
         KeyBinding::new("s", NextSubtitles, ctx),
         KeyBinding::new("shift-s", SaveFrame, ctx),
-        KeyBinding::new("secondary-c", CopyFrame, ctx),
+        KeyBinding::new(secondary!("c"), CopyFrame, ctx),
         KeyBinding::new("shift-c", ToggleCrop, ctx),
         // While cropping (the same keys as Still's crop).
         KeyBinding::new("enter", ApplyCrop, Some("Crop")),
@@ -154,8 +155,8 @@ pub fn bind_keys(cx: &mut App) {
         // While Reel asks something.
         KeyBinding::new("enter", Confirm, Some("Dialog")),
         KeyBinding::new("escape", Escape, Some("Dialog")),
-        KeyBinding::new("secondary-q", Quit, None),
-        KeyBinding::new("secondary-w", CloseWindow, None),
+        KeyBinding::new(secondary!("q"), Quit, None),
+        KeyBinding::new(secondary!("w"), CloseWindow, None),
     ]);
 }
 

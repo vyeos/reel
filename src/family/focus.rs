@@ -73,7 +73,7 @@ pub fn root(el: Stateful<Div>, home: &FocusHandle) -> Stateful<Div> {
             if window.context_stack().iter().any(|c| c.contains("Keep")) {
                 cx.propagate();
             } else {
-                back.focus(window);
+                back.focus(window, cx);
             }
         })
         .capture_key_up(|event, window, cx| {
@@ -92,14 +92,14 @@ fn move_on(forward: bool, inside: Option<&FocusHandle>, window: &mut Window, cx:
     let before = window.focused(cx);
     // More than any window has; ends the search where nothing inside takes the keys.
     for _ in 0..500 {
-        if forward { window.focus_next() } else { window.focus_prev() }
+        if forward { window.focus_next(cx) } else { window.focus_prev(cx) }
         let Some(inside) = inside else { return };
         if inside.contains_focused(window, cx) {
             return;
         }
     }
     if let Some(before) = before {
-        before.focus(window);
+        before.focus(window, cx);
     }
 }
 
@@ -117,7 +117,7 @@ impl RenderOnce for Home {
         let home = self.0;
         window.use_keyed_state("home", cx, |window, cx| Watch {
             home,
-            _lost: cx.on_focus_lost(window, |watch: &mut Watch, window, _| watch.home.focus(window)),
+            _lost: cx.on_focus_lost(window, |watch: &mut Watch, window, cx| watch.home.focus(window, cx)),
         });
         div().absolute().size_0()
     }
@@ -146,7 +146,7 @@ impl RenderOnce for Keep {
             // Once it is drawn: what is inside may have taken the keys already.
             window.defer(cx, move |window, cx| {
                 if !taking.contains_focused(window, cx) {
-                    taking.focus(window);
+                    taking.focus(window, cx);
                 }
             });
             // Closing one dialog over another: the lower one has the keys again.
@@ -158,7 +158,7 @@ impl RenderOnce for Keep {
                         let Some(before) = before.filter(|b| b.contains(b, window)) else { return };
                         let now = window.focused(cx).filter(|f| *f != this);
                         if now.is_none_or(|now| now.contains(&before, window)) {
-                            before.focus(window);
+                            before.focus(window, cx);
                         }
                     });
                 });

@@ -19,6 +19,15 @@
 //! - [`quit`]: asking every window before the app leaves
 //! - [`instance`]: one running app, which later launches hand their files to
 
+/// A shortcut with the system's main modifier, Cmd on a Mac and Ctrl elsewhere:
+/// `secondary!("a")`.
+macro_rules! secondary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
+    };
+}
+pub(crate) use secondary;
+
 pub mod file;
 #[allow(dead_code)] // Not every app draws clickable boxes of its own.
 pub mod focus;

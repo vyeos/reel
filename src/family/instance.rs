@@ -224,7 +224,9 @@ fn try_forward(app: &AppInfo, folder: &Path, lines: &[&str]) -> Option<bool> {
     stream.write_all(message.as_bytes()).ok()?;
     stream.shutdown(std::net::Shutdown::Write).ok()?;
     let mut reply = String::new();
-    stream.read_to_string(&mut reply).ok()?;
+    // Only the line: closing may come through as an error after it, and trying
+    // again would open the files twice.
+    BufReader::new(stream).read_line(&mut reply).ok()?;
     Some(reply.trim() == "ok")
 }
 

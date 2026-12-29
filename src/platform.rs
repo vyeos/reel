@@ -4,15 +4,23 @@
 //! Windows takes its icon from the executable (see `build.rs`). Linux desktops
 //! match the window's app id, `reel`, to the installed `reel.desktop` file.
 
-use gpui::{App, KeyBinding, Menu, MenuItem, SystemMenuType};
+use gpui::{App, CursorHideMode, KeyBinding, Keystroke, Menu, MenuItem, SystemMenuType, Window, actions};
 
 use crate::keys::Quit;
+
+actions!(reel, [HideCursor]);
 
 /// The window's app id on Linux. It must match the name of the `.desktop` file.
 pub const APP_ID: &str = "reel";
 
-/// Sets up the macOS menu bar and Dock icon; nothing to do elsewhere.
+/// Sets up what [`hide_cursor`] needs, and on macOS the menu bar and Dock icon.
 pub fn init(cx: &mut App) {
+    // Being handled is all it is for.
+    cx.on_action(|_: &HideCursor, _| ());
+    cx.bind_keys([KeyBinding::new(HIDE_CURSOR_KEY, HideCursor, None)]);
+    // Seeking with the keys leaves the cursor be; full screen hides it.
+    cx.set_cursor_hide_mode(CursorHideMode::Never);
+
     if cfg!(target_os = "macos") {
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus(vec![Menu {
@@ -22,11 +30,24 @@ pub fn init(cx: &mut App) {
                 MenuItem::separator(),
                 MenuItem::action("Quit Reel", Quit),
             ],
+            disabled: false,
         }]);
     }
 
     #[cfg(target_os = "macos")]
     set_dock_icon();
+}
+
+/// A key no keyboard has, bound to [`HideCursor`] for [`hide_cursor`].
+const HIDE_CURSOR_KEY: &str = "ctrl-alt-shift-f24";
+
+/// Hides the cursor until the pointer moves. GPUI only does that by itself, for
+/// a key that did something: press one.
+pub fn hide_cursor(window: &mut Window, cx: &mut App) {
+    let before = cx.cursor_hide_mode();
+    cx.set_cursor_hide_mode(CursorHideMode::OnTypingAndAction);
+    window.dispatch_keystroke(Keystroke::parse(HIDE_CURSOR_KEY).expect("a key"), cx);
+    cx.set_cursor_hide_mode(before);
 }
 
 /// Turns a `file://` URL from the system's "open file" event into a path,

@@ -240,7 +240,7 @@ impl Player {
                 }))
             });
             let menu = menu.min_w(px(170.)).child(menu_heading("Playback speed")).children(choices);
-            d.child(popover(Corner::TopLeft, Corner::BottomLeft, menu))
+            d.child(popover(Anchor::TopLeft, Anchor::BottomLeft, menu))
         })
     }
 
@@ -253,7 +253,7 @@ impl Player {
             .when(!open, |d| d.tooltip(tip(label, Some("S"))))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Tracks, cx)));
         div().relative().flex_none().child(current).when(open, |d| {
-            d.child(popover(Corner::TopLeft, Corner::BottomLeft, self.render_tracks_menu(cx)))
+            d.child(popover(Anchor::TopLeft, Anchor::BottomLeft, self.render_tracks_menu(cx)))
         })
     }
 
@@ -338,7 +338,7 @@ impl Player {
         if self.menu == Some(Menu::Tracks) {
             self.menu_scroll.scroll_to_item(at);
         }
-        self.menu_focus.focus(window);
+        self.menu_focus.focus(window, cx);
         cx.notify();
         true
     }

@@ -224,7 +224,7 @@ impl Render for ContextMenu {
             .on_mouse_down(MouseButton::Left, away)
             .on_mouse_down(MouseButton::Right, away)
             .on_mouse_down(MouseButton::Middle, away)
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(anchored().position(self.at).snap_to_window_with_margin(px(8.)).child(
                 // A press on the menu itself is not one beside it.
                 panel.on_any_mouse_down(|_, _, cx| cx.stop_propagation()),

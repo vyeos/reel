@@ -47,8 +47,8 @@ mod ui;
 use std::path::PathBuf;
 
 use gpui::{
-    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowHandle, WindowOptions,
-    point, px, size,
+    App, AppContext, AsyncApp, Bounds, Global, QuitMode, Task, TitlebarOptions, WindowBounds, WindowDecorations,
+    WindowHandle, WindowOptions, point, px, size,
 };
 
 use crate::assets::Assets;
@@ -63,7 +63,7 @@ pub static APP: family::AppInfo =
 fn main() {
     // The slowest part of coming up, so it goes first (see patches/README.md).
     #[cfg(windows)]
-    gpui::start_graphics();
+    gpui_renderer_d3d11::start_graphics();
     // Files opened while Reel runs go to the one running.
     let launch = Launch::from_args();
     let (open_tx, open_rx) = flume::unbounded();
@@ -71,7 +71,8 @@ fn main() {
         return;
     }
 
-    let app = Application::new().with_assets(Assets);
+    // Reel says itself when to quit: see `quit_without_windows`.
+    let app = gpui_platform::application().with_assets(Assets).with_quit_mode(QuitMode::Explicit);
 
     // On macOS, "Open with Reel" and double-clicking a video arrive as an
     // event, not as an argument.
@@ -93,17 +94,13 @@ fn main() {
         platform::init(cx);
         cx.on_action(|_: &keys::Quit, cx| quit::quit(cx));
         cx.on_app_quit(|_| async { clipboard::close() }).detach();
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+        cx.set_global(WindowToCome(false));
+        cx.on_window_closed(|cx, _| quit_without_windows(cx)).detach();
 
-        open(launch.paths, cx);
         cx.spawn(async move |cx| {
+            open(launch.paths, cx).await;
             while let Ok(paths) = open_rx.recv_async().await {
-                let _ = cx.update(|cx| open(paths, cx));
+                open(paths, cx).await;
             }
         })
         .detach();
@@ -112,22 +109,46 @@ fn main() {
 
 /// Plays `paths` in the window in front, as players do: two at once would talk
 /// over each other. Without any, or without a window, opens a new one.
-fn open(paths: Vec<PathBuf>, cx: &mut App) {
-    let windows: Vec<WindowHandle<Player>> = cx.windows().iter().filter_map(|w| w.downcast()).collect();
-    let front = cx.active_window().and_then(|w| w.downcast()).or(windows.last().copied());
-    // One with nothing in it does for a new one.
-    let empty = windows.iter().find(|w| w.read(cx).is_ok_and(|p| p.source.is_none())).copied();
-    let window = if paths.is_empty() { empty } else { front }.or_else(|| new_window(windows.len(), cx));
-    if let Some(window) = window {
-        let _ = window.update(cx, |player, window, cx| {
-            window.activate_window();
-            player.open_all(&paths, cx);
-        });
-    }
-    cx.activate(true);
+async fn open(paths: Vec<PathBuf>, cx: &mut AsyncApp) {
+    let window = cx.update(|cx| {
+        let windows: Vec<WindowHandle<Player>> = cx.windows().iter().filter_map(|w| w.downcast()).collect();
+        let front = cx.active_window().and_then(|w| w.downcast()).or(windows.last().copied());
+        // One with nothing in it does for a new one.
+        let empty = windows.iter().find(|w| w.read(cx).is_ok_and(|p| p.source.is_none())).copied();
+        let there = if paths.is_empty() { empty } else { front };
+        there.map_or_else(|| new_window(windows.len(), cx), |window| Task::ready(Ok(window)))
+    });
+    let window = window.await;
+    cx.update(|cx| {
+        cx.set_global(WindowToCome(false));
+        match window {
+            Ok(window) => {
+                let _ = window.update(cx, |player, window, cx| {
+                    window.activate_window();
+                    player.open_all(&paths, cx);
+                });
+                cx.activate(true);
+            }
+            Err(err) => eprintln!("reel: could not open a window: {err}"),
+        }
+        quit_without_windows(cx);
+    });
 }
 
-fn new_window(others: usize, cx: &mut App) -> Option<WindowHandle<Player>> {
+/// Whether a window was asked for and isn't there yet: GPUI opens it a moment
+/// later. Another one may be closed meanwhile.
+struct WindowToCome(bool);
+
+impl Global for WindowToCome {}
+
+/// Closing the last window quits, on macOS too.
+fn quit_without_windows(cx: &mut App) {
+    if cx.windows().is_empty() && !cx.global::<WindowToCome>().0 {
+        cx.quit();
+    }
+}
+
+fn new_window(others: usize, cx: &mut App) -> Task<anyhow::Result<WindowHandle<Player>>> {
     let mut bounds = Bounds::centered(None, size(px(1120.), px(700.)), cx);
     // Not exactly over the others.
     let step = px(28.) * (others % 6) as f32;
@@ -146,10 +167,11 @@ fn new_window(others: usize, cx: &mut App) -> Option<WindowHandle<Player>> {
         window_decorations: Some(WindowDecorations::Server),
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
+    cx.set_global(WindowToCome(true));
+    cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| Player::new(window, cx));
         let focus = view.read(cx).focus_handle.clone();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         // The close button and Alt F4 ask about a clip that is still being
         // saved, and so do quitting and an update.
         let player = view.downgrade();
@@ -161,14 +183,5 @@ fn new_window(others: usize, cx: &mut App) -> Option<WindowHandle<Player>> {
             let _ = player.update(cx, |player, cx| player.leave_then(cx, move |cx| leave.go(cx)));
         });
         view
-    });
-    match opened {
-        Ok(window) => Some(window),
-        // Without the first window there is nothing to run for.
-        Err(err) if others == 0 => panic!("failed to open window: {err}"),
-        Err(err) => {
-            eprintln!("reel: could not open another window: {err}");
-            None
-        }
-    }
+    })
 }

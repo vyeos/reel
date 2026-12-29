@@ -188,7 +188,7 @@ fn create_device(hardware: bool) -> windows::core::Result<(ID3D11Device, ID3D11D
         // What is wrong with the graphics card says more than what is wrong with the rest.
         result = result.and(created);
     }
-    Err(result.err().unwrap_or_else(windows::core::Error::from_win32))
+    Err(result.err().unwrap_or_else(windows::core::Error::from_thread))
 }
 
 /// Where a file goes on after the graphics card failed at it (see [`Backend::fall_back`]).

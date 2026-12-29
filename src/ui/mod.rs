@@ -39,7 +39,6 @@ impl Render for Player {
         self.prepare_frame(window, cx);
 
         let fullscreen = self.fullscreen;
-        let hide_cursor = fullscreen && !self.chrome_visible;
         // A bar of their own, unless nothing is open to control.
         let bar = !self.floating() && !matches!(self.snap.status, Status::Idle);
         let this = cx.entity().downgrade();
@@ -56,7 +55,6 @@ impl Render for Player {
             } else {
                 "Player"
             })
-            .when(hide_cursor, |d| d.cursor(CursorStyle::None))
             .on_action(cx.listener(|this, _: &Open, _, cx| this.prompt_open(cx)))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle_play(cx)))
             .on_action(cx.listener(|this, _: &SeekBack, _, cx| this.seek_step(-1.0, cx)))
@@ -196,24 +194,9 @@ impl Player {
         }
     }
 
-    /// Per-frame bookkeeping before drawing: freeing replaced frames, whether
-    /// the controls are up, and keeping the window title in step.
+    /// Per-frame bookkeeping before drawing: whether the controls are up, and
+    /// keeping the window title in step.
     fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Frames that were replaced are no longer in the scene being built: free
-        // their GPU memory, but not yet. A key press draws without presenting,
-        // so their upload can still be waiting, and on Linux GPUI panics when a
-        // picture goes before its upload. The scene being built is presented by
-        // the end of the next tick, and the uploads with it; the one after is safe.
-        let retired = std::mem::take(&mut self.retired);
-        if !retired.is_empty() {
-            window.on_next_frame(move |window, _| {
-                window.on_next_frame(move |window, cx| {
-                    for image in retired {
-                        cx.drop_image(image, Some(window));
-                    }
-                });
-            });
-        }
         // Nothing drawn for a second, so nothing playing: what frames are sent to
         // the graphics card through can go (see patches/README.md).
         #[cfg(windows)]
@@ -222,7 +205,7 @@ impl Player {
                 let mut wait = 1000;
                 loop {
                     cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
-                    if !gpui::release_upload_memory() {
+                    if !gpui_renderer_d3d11::release_upload_memory() {
                         break;
                     }
                     wait = 100;

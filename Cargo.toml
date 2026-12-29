@@ -2,6 +2,8 @@
 name = "reel"
 version = "2.2.0"
 edition = "2024"
+# GPUI 0.3 uses `std::mem::DropGuard`, new in this one.
+rust-version = "1.101"
 description = "Reel: a minimal, fast video player"
 license = "MIT"
 repository = "https://github.com/vyeos/reel"
@@ -16,15 +18,17 @@ harness = false
 anyhow = "1"
 # Copying a frame (src/clipboard.rs): GPUI's clipboard has only text on Linux.
 arboard = { version = "3.6", features = ["wayland-data-control"] }
-flume = { version = "0.11", default-features = false, features = ["async"] }
-gpui = "0.2.2"
+flume = { version = "0.12", default-features = false, features = ["async"] }
+gpui = "0.3.0"
+# Opens the windows: GPUI for this system (Direct3D, Metal or Vulkan).
+gpui_platform = { version = "0.3.0", features = ["font-kit", "wayland", "x11"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Matches the window's frame to the theme (src/family/look.rs).
 raw-window-handle = "0.6"
 # Checks downloaded updates against the release's SHA256SUMS (src/family/update.rs).
-sha2 = "0.10"
+sha2 = "0.11"
 # Subtitles that MKV files store compressed (src/media/mkv.rs).
-miniz_oxide = "0.8"
+miniz_oxide = "0.9"
 # A trimmed file's original goes to the Recycle Bin or Trash (src/replace.rs).
 trash = "5.4.2"
 # The text box (src/family/input.rs).
@@ -32,7 +36,10 @@ unicode-segmentation = "1"
 
 # Playback: Media Foundation on Windows, AVFoundation on macOS, GStreamer on Linux.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61", features = [
+# GPUI's Direct3D part, to give memory back. See patches/README.md.
+gpui_renderer_d3d11 = "0.3.0"
+# With the version GPUI uses.
+windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
@@ -48,7 +55,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_System_Variant",
 ] }
-windows-core = "0.61"
+windows-core = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -72,7 +79,7 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 # Rasterise the logo SVGs into the app icon (see build.rs).
 embed-resource = "3"
 ico = "0.6"
-resvg = "0.45"
+resvg = "0.51"
 
 [profile.release]
 opt-level = 3
@@ -87,4 +94,4 @@ opt-level = 2
 # See patches/README.md.
 [patch.crates-io]
 gpui = { path = "patches/gpui" }
-xattr = { path = "patches/xattr" }
+gpui_renderer_d3d11 = { path = "patches/gpui_renderer_d3d11" }

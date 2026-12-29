@@ -21,6 +21,7 @@ use crate::folder;
 use crate::frame::{Picture, frame_path, with_png_extension};
 use crate::keys;
 use crate::memory::{Memory, Sound};
+use crate::platform;
 use crate::prefs::Playback;
 use crate::replace::{name, unasked};
 use crate::shown::Shown;
@@ -120,10 +121,6 @@ pub struct Player {
     pub(crate) card_works: bool,
     /// Whether a render has drawn `image` since it came in.
     pub(crate) image_painted: bool,
-    /// Frames replaced since the last render that were on screen; removed from
-    /// the GPU atlas soon after the next render. At most one (see
-    /// [`Player::let_go`]).
-    pub(crate) retired: Vec<Arc<RenderImage>>,
     /// Until nothing was drawn for a while (see `prepare_frame`).
     #[cfg(windows)]
     pub(crate) _still: Option<Task<()>>,
@@ -283,7 +280,6 @@ impl Player {
             #[cfg(windows)]
             card_works: false,
             image_painted: false,
-            retired: Vec::new(),
             #[cfg(windows)]
             _still: None,
             awake: Awake::default(),
@@ -361,17 +357,17 @@ impl Player {
         if let Some(frame) = frame {
             if let Some(buffer) = image::RgbaImage::from_raw(frame.width, frame.height, frame.data) {
                 let image = Arc::new(RenderImage::new([image::Frame::new(buffer)]));
-                self.let_go(cx);
+                self.let_go();
                 self.image = Some(Shown::Pixels(image));
             }
         }
         #[cfg(windows)]
         if let Some(frame) = card_frame {
-            self.let_go(cx);
+            self.let_go();
             self.image = Some(Shown::Card { frame, failed: self.card_failed.clone() });
         }
         if !matches!(snap.status, Status::Ready) || !snap.has_video {
-            self.let_go(cx);
+            self.let_go();
         }
         let finished_playing = !self.snap.ended && snap.ended;
         let now_ready = !self.ready() && matches!(snap.status, Status::Ready);
@@ -424,21 +420,11 @@ impl Player {
         self.image_painted
     }
 
-    /// Lets go of the frame on screen. One a render drew is freed from the
-    /// GPU atlas after the next render, once it is out of the scene. One no
-    /// render drew (frames arriving faster than renders, or while the window
-    /// is minimized and doesn't render) was never uploaded: it is freed at
-    /// once, so frames can't pile up waiting for a render.
-    fn let_go(&mut self, cx: &mut Context<Self>) {
-        let old = self.image.take();
-        let painted = std::mem::take(&mut self.image_painted);
-        // One on the graphics card is free again once nothing refers to it.
-        let Some(Shown::Pixels(old)) = old else { return };
-        if painted {
-            self.retired.push(old);
-        } else {
-            cx.drop_image(old, None);
-        }
+    /// Lets go of the frame on screen. It is free again once nothing refers to
+    /// it, and so is what it took on the graphics card.
+    fn let_go(&mut self) {
+        self.image = None;
+        self.image_painted = false;
     }
 
     pub(crate) fn ready(&self) -> bool {
@@ -489,7 +475,7 @@ impl Player {
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.leave_place(cx);
         self.title = name(&path).into();
-        self.let_go(cx);
+        self.let_go();
         // An export carries on, and so does a trim: they read their own copy
         // of the file. Only a trim nobody has agreed to yet is called off.
         self.asks.retain(|a| !matches!(a.question, Question::Trim { .. }));
@@ -1114,16 +1100,22 @@ impl Player {
 
     fn hide_after(&mut self, rest: Duration, cx: &mut Context<Self>) {
         self.last_poke = Instant::now();
+        let window = self.window;
         self.hide_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(rest).await;
-            this.update(cx, |player, cx| {
-                if player.can_hide() && player.chrome_visible {
+            let hidden = this.update(cx, |player, cx| {
+                let hide = player.can_hide() && player.chrome_visible;
+                if hide {
                     player.chrome_visible = false;
                     player.chrome_gen += 1;
                     cx.notify();
                 }
-            })
-            .ok();
+                hide && player.fullscreen
+            });
+            // In full screen the cursor goes with them.
+            if hidden.unwrap_or(false) {
+                window.update(cx, |_, window, cx| platform::hide_cursor(window, cx)).ok();
+            }
         }));
     }
 

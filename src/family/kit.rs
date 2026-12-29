@@ -283,10 +283,8 @@ pub fn mono(size: f32) -> Div {
 }
 
 /// One line of text that ends in "…" where there isn't room for all of it.
-/// GPUI's `truncate` keeps the width it measured first, so in a row that
-/// shrinks it cuts through a letter instead.
 pub fn one_line(text: impl Into<SharedString>) -> Div {
-    div().min_w_0().overflow_hidden().text_ellipsis().line_clamp(1).child(text.into())
+    div().min_w_0().truncate().child(text.into())
 }
 
 /// "Ctrl Shift S", "Left / Right": a cap per key. Words that aren't keys
@@ -524,17 +522,17 @@ pub fn surface() -> Div {
 /// growing away from it toward `grow` (`at` = top-right, `grow` = bottom-right
 /// opens upward, right-aligned). Flips to the other side if it doesn't fit.
 /// While one is open, put [`dismiss_layer`] over the window.
-pub fn popover(at: Corner, grow: Corner, menu: impl IntoElement) -> impl IntoElement {
+pub fn popover(at: Anchor, grow: Anchor, menu: impl IntoElement) -> impl IntoElement {
     let offset = match grow {
-        Corner::TopLeft | Corner::TopRight => point(px(0.), px(8.)),
         // Upward is from the dock: clear of the island around the control too.
-        Corner::BottomLeft | Corner::BottomRight => point(px(0.), px(-14.)),
+        Anchor::BottomLeft | Anchor::BottomRight => point(px(0.), px(-14.)),
+        _ => point(px(0.), px(8.)),
     };
     let corner = div().absolute().map(|d| match at {
-        Corner::TopLeft => d.top_0().left_0(),
-        Corner::TopRight => d.top_0().right_0(),
-        Corner::BottomLeft => d.bottom_0().left_0(),
-        Corner::BottomRight => d.bottom_0().right_0(),
+        Anchor::TopRight => d.top_0().right_0(),
+        Anchor::BottomLeft => d.bottom_0().left_0(),
+        Anchor::BottomRight => d.bottom_0().right_0(),
+        _ => d.top_0().left_0(),
     });
     let menu = appear("popover", div().child(menu));
     corner.child(
@@ -633,7 +631,7 @@ pub fn dialog_layer(id: &'static str, card: impl IntoElement) -> Stateful<Div> {
         .p(px(16.))
         .bg(theme::scrim())
         .occlude()
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .child(focus::keep(card))
 }
 
