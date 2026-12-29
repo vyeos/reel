@@ -34,6 +34,9 @@ pub enum Bars {
     Islands,
     /// One bar along the window's edge.
     Bar,
+    /// Right on the picture, which darkens under them: for an app that asked
+    /// for it (`Settings::offer_cinema`). Elsewhere the same as islands.
+    Cinema,
 }
 
 /// The values one key can have, in the order Settings shows them.
@@ -57,7 +60,7 @@ impl Choice for Corners {
 
 impl Choice for Bars {
     const ALL: &'static [(Self, &'static str, &'static str)] =
-        &[(Self::Islands, "islands", "Islands"), (Self::Bar, "bar", "One bar")];
+        &[(Self::Islands, "islands", "Islands"), (Self::Bar, "bar", "One bar"), (Self::Cinema, "cinema", "Cinema")];
 }
 
 /// Percent, for `text_size`.
@@ -214,7 +217,7 @@ background = "#141417"
 foreground = "#fafafa"   # every grey, border and fill is mixed from these two
 accent = ""              # "" = each app's own
 corners = "soft"         # sharp, soft, round
-bars = "islands"         # islands, bar
+bars = "islands"         # islands, bar, cinema (Reel)
 font = ""                # "" = Segoe UI Variable on Windows
 mono_font = ""           # "" = JetBrains Mono
 text_size = 100          # percent, 80 to 130
@@ -367,6 +370,7 @@ mod tests {
         let still = State::parse(text, "still");
         assert_eq!((still.theme.accent, still.theme.bars), (Some(0x112233), Bars::Islands));
         assert!(!still.own);
+        assert_eq!(State::parse("[reel]\nbars = \"cinema\"", "reel").theme.bars, Bars::Cinema);
     }
 
     #[test]

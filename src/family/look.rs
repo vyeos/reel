@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 
 use gpui::{App, BoxShadow, Hsla, Pixels, Rgba, SharedString, Window, hsla, point, px, rgb};
 
-use super::file::{Bars, Corners, Theme};
+use super::file::{Bars, Corners, DARK, Theme};
 
 #[derive(Clone, Copy, Debug)]
 struct Look {
@@ -18,7 +18,11 @@ struct Look {
     bg: Rgba,
     fg: Rgba,
     accent: Rgba,
+    /// The accent before a light background darkened it.
+    bright_accent: Rgba,
     on_accent: Rgba,
+    /// How far [`text_muted`] goes toward the background.
+    muted: f32,
     /// How far [`text_faint`] goes toward the background.
     faint: f32,
     corners: Corners,
@@ -45,10 +49,21 @@ const FALLBACK_UI: &str = if cfg!(windows) { "Segoe UI" } else { "Barlow Semi Co
 const OWN_MONO: &str = "JetBrains Mono";
 
 impl Look {
+    /// See [`over_picture`].
+    fn over_picture(self) -> Look {
+        let mut accent = self.bright_accent;
+        while contrast(accent, rgb(DARK.0)) < 4.0 {
+            accent = mix(accent, rgb(0xffffff), 0.08);
+        }
+        let on_accent = if luminance(accent) > 0.5 { rgb(0x09090b) } else { rgb(0xffffff) };
+        Look { light: false, bg: rgb(DARK.0), fg: rgb(DARK.1), accent, on_accent, muted: 0.1, faint: 0.28, ..self }
+    }
+
     fn new(theme: &Theme, app_accent: u32) -> Look {
         let (bg, fg) = (rgb(theme.background), rgb(theme.foreground));
         let light = luminance(bg) > 0.5;
-        let mut accent = rgb(theme.accent.unwrap_or(app_accent));
+        let bright_accent = rgb(theme.accent.unwrap_or(app_accent));
+        let mut accent = bright_accent;
         // The accents are made for dark backgrounds: on a light one they are
         // darkened until they can be read.
         if light {
@@ -73,7 +88,9 @@ impl Look {
             bg,
             fg,
             accent,
+            bright_accent,
             on_accent,
+            muted: 0.3,
             faint: faint.max(0.),
             corners: theme.corners,
             bars: theme.bars,
@@ -131,6 +148,18 @@ fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
 
 fn look() -> Look {
     LOOK.get()
+}
+
+/// Colors what `draw` makes for a place right on a picture or a video: light on
+/// dark whatever the theme, and brighter than on a panel, since anything can be
+/// behind it. Only for what is colored at once, not in a view of its own.
+#[allow(dead_code)] // Not every app draws there.
+pub fn over_picture<T>(draw: impl FnOnce() -> T) -> T {
+    let before = look();
+    LOOK.set(before.over_picture());
+    let drawn = draw();
+    LOOK.set(before);
+    drawn
 }
 
 /// The foreground, thinned: how fills and borders are made, so they suit
@@ -212,7 +241,7 @@ pub fn text() -> Hsla {
 }
 /// Labels and idle icons.
 pub fn text_muted() -> Hsla {
-    toward(0.3)
+    toward(look().muted)
 }
 /// Details and hints: quiet, but at least 4.5 to 1 on everything they are on.
 pub fn text_faint() -> Hsla {
@@ -282,8 +311,15 @@ pub fn ui_font() -> SharedString {
 pub fn mono_font() -> SharedString {
     FONTS.with(|f| f.borrow().1.clone())
 }
+/// The controls float on islands. In [`cinema`] too, for whatever has no way
+/// of its own to be drawn on the picture.
 pub fn islands() -> bool {
-    look().bars == Bars::Islands
+    look().bars != Bars::Bar
+}
+/// The controls stand right on the picture.
+#[allow(dead_code)] // Only for an app that offers it.
+pub fn cinema() -> bool {
+    look().bars == Bars::Cinema
 }
 /// The system's animations are turned off: nothing moves.
 pub fn still() -> bool {
@@ -393,5 +429,33 @@ mod tests {
     #[test]
     fn dark_keeps_the_accent_exactly() {
         assert_eq!(to_hex(Look::new(&Theme::default(), 0xe8853d).accent), 0xe8853d);
+    }
+
+    #[test]
+    fn on_a_picture_every_theme_is_light_on_dark() {
+        for (background, foreground) in [super::super::file::DARK, super::super::file::LIGHT, (0xffffff, 0x000000)] {
+            for accent in [0xe8853d, 0x10104a, 0xffffff] {
+                let theme = Theme { background, foreground, accent: Some(accent), ..Theme::default() };
+                let l = Look::new(&theme, 0xe8853d).over_picture();
+                let on = |c: Rgba| contrast(c, rgb(DARK.0));
+                assert!(!l.light && on(l.accent) >= 4.0, "{accent:06x} on {background:06x}: {}", on(l.accent));
+                assert!(on(mix(l.fg, l.bg, l.faint)) >= 7.0 && on(mix(l.fg, l.bg, l.muted)) >= 10.0);
+            }
+        }
+        let bright = Look::new(&Theme { background: 0xf4f4f5, foreground: 0x18181b, ..Theme::default() }, 0xe8853d);
+        assert_eq!(bright.over_picture().accent, rgb(0xe8853d), "not the one a light theme darkens");
+    }
+
+    #[test]
+    fn a_picture_changes_the_look_only_for_what_is_on_it() {
+        let before = (light(), text(), text_muted());
+        LOOK.set(Look::new(&Theme { background: 0xf4f4f5, foreground: 0x18181b, ..Theme::default() }, 0xe8853d));
+        assert!(light() && !over_picture(light) && light());
+        LOOK.set(Look::new(&Theme::default(), 0x7c8cff));
+        assert_eq!((light(), text(), text_muted()), before);
+        assert!(islands() && !cinema());
+        LOOK.set(Look::new(&Theme { bars: Bars::Cinema, ..Theme::default() }, 0x7c8cff));
+        assert!(islands() && cinema());
+        LOOK.set(Look::new(&Theme::default(), 0x7c8cff));
     }
 }

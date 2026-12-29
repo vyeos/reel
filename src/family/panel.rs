@@ -77,6 +77,8 @@ pub struct Settings {
     only_here: bool,
     page: Page,
     shortcuts: Shortcuts,
+    /// The app can draw its controls right on the picture ([`Bars::Cinema`]).
+    cinema: bool,
     /// The app's own page: its name, icon and content.
     app_page: Option<(&'static str, &'static str, AnyView)>,
     pub update: UpdateState,
@@ -130,6 +132,7 @@ impl Settings {
             state,
             page: Page::Look,
             shortcuts,
+            cinema: false,
             app_page: None,
             update: UpdateState::Idle,
             auto_update: update::auto_enabled(),
@@ -153,6 +156,12 @@ impl Settings {
     pub fn set_app_page(&mut self, name: &'static str, icon: &'static str, view: AnyView, cx: &mut Context<Self>) {
         self.app_page = Some((name, icon, view));
         cx.notify();
+    }
+
+    /// Lets [`Bars::Cinema`] be picked too.
+    #[allow(dead_code)] // Not every app has a way to draw it.
+    pub fn offer_cinema(&mut self) {
+        self.cinema = true;
     }
 
     /// A key or button for `page` was pressed while the window is `open`:
@@ -497,6 +506,17 @@ pub fn row(name: &'static str, about: Option<SharedString>, first: bool, control
 }
 
 impl Settings {
+    /// How the controls sit. Picked for every app in one that offers more, it
+    /// is islands here.
+    fn render_bars(&self, cx: &mut Context<Self>) -> Div {
+        let now = self.state.theme.bars;
+        let now = if now == Bars::Cinema && !self.cinema { Bars::Islands } else { now };
+        let offered = Bars::ALL.iter().filter(|c| c.0 != Bars::Cinema || self.cinema);
+        segments().children(offered.enumerate().map(|(i, &(value, _, label))| {
+            segment(("bars", i), label, value == now).on_click(cx.listener(move |s, _, _, cx| s.pick("bars", value, cx)))
+        }))
+    }
+
     /// A [`Choice`] as a segmented control.
     fn choice<C: Choice>(&self, key: &'static str, now: C, cx: &mut Context<Self>) -> Div {
         segments().children(C::ALL.iter().enumerate().map(|(i, &(value, _, label))| {
@@ -545,7 +565,7 @@ impl Settings {
             .child(row("Background", None, true, backdrops))
             .child(row("Accent", None, false, div().flex().gap(px(2.)).children(accents)))
             .child(row("Corners", None, false, self.choice::<Corners>("corners", t.corners, cx)))
-            .child(row("Controls", None, false, self.choice::<Bars>("bars", t.bars, cx)))
+            .child(row("Controls", None, false, self.render_bars(cx)))
             .child(self.font_row("font", "Font", &t.font, theme::ui_font(), window, cx))
             .child(self.font_row("mono_font", "Font for numbers and keys", &t.mono_font, theme::mono_font(), window, cx))
             .child(row("Text size", None, false, self.text_size(cx)))

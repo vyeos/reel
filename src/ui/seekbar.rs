@@ -2,9 +2,9 @@
 
 use gpui::{prelude::*, *};
 
-use super::controls::knob;
+use super::controls::{SEEK_GAP, knob};
 use super::measure;
-use crate::family::kit::mono;
+use crate::family::kit::{ISLAND_H, mono};
 use crate::player::{Drag, Player};
 use crate::theme::{self, SEEK_H, mono_width, r};
 
@@ -23,11 +23,12 @@ impl Player {
             .items_center()
             .gap(px(12.))
             .child(time(now))
-            .child(self.render_seek_bar(cx))
+            .child(self.render_seek_bar(false, cx))
             .child(time(length).text_color(theme::text_faint()).text_right())
     }
 
-    fn render_seek_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `on_picture`: with nothing behind it but the video.
+    pub(super) fn render_seek_bar(&self, on_picture: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let duration = self.snap.duration;
         let at = |seconds: f64| (seconds / duration).clamp(0.0, 1.0) as f32;
         let fraction = if duration > 0.0 { at(self.position()) } else { 0.0 };
@@ -82,13 +83,17 @@ impl Player {
                         .bg(theme::accent().opacity(0.26)),
                 )
             })
+            .when(on_picture, |d| {
+                let edge = div().absolute().left(px(-1.)).right(px(-1.)).top(px(SEEK_H / 2. - 3.)).h(px(6.));
+                d.child(edge.rounded(theme::pill()).bg(theme::picture_edge()))
+            })
             .child(
                 div()
                     .relative()
                     .w_full()
                     .h(px(4.))
                     .rounded(theme::pill())
-                    .bg(theme::track())
+                    .bg(if on_picture { theme::picture_track() } else { theme::track() })
                     .when_some(hover, |d, h| d.child(part(h, theme::active())))
                     .child(part(fraction, theme::accent())),
             )
@@ -111,7 +116,12 @@ impl Player {
                 d.child(post("clip-start-post", start, Drag::ClipStart)).child(post("clip-end-post", end, Drag::ClipEnd))
             })
             .when_some(hover.filter(|_| !held), |d, h| {
-                // Centered on the pointer whatever its width.
+                // Centered on the pointer, but never out of the window: the bar may
+                // reach nearly to its sides.
+                let text = self.clock(h as f64 * duration);
+                let half = f32::from(mono_width(text.chars().count(), 11.)) / 2. + 8.;
+                let bar = f32::from(self.seek_bounds.get().size.width);
+                let at = (h * bar).min(bar + 8. - half).max(half - 8.);
                 let time = mono(11.)
                     .px(px(7.))
                     .py(px(2.))
@@ -119,8 +129,10 @@ impl Player {
                     .bg(theme::elevated())
                     .border_1()
                     .border_color(theme::border_strong())
-                    .child(self.clock(h as f64 * duration));
-                let around = div().absolute().bottom(px(SEEK_H)).left(relative(h)).ml(px(-50.)).w(px(100.));
+                    .child(text);
+                // Over the islands, not on them.
+                let up = if on_picture && !theme::cinema() { SEEK_H + SEEK_GAP + ISLAND_H + 6. } else { SEEK_H };
+                let around = div().absolute().bottom(px(up)).left(px(at - 50.)).w(px(100.));
                 d.child(around.flex().justify_center().child(time))
             })
     }

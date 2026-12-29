@@ -8,11 +8,13 @@ pub use crate::family::look::*;
 /// Reel's accent: a warm, slightly desaturated orange.
 pub const ACCENT: u32 = 0xe8853d;
 
-/// The island with the controls is never wider than this.
-pub const CONTROLS_W: f32 = 880.;
-/// Its rows: the seek bar and the buttons.
+/// The island over the controls while clipping is never wider than this.
+pub const CLIP_W: f32 = 880.;
+/// The controls' rows: the seek bar and the buttons.
 pub const SEEK_H: f32 = 24.;
 pub const BUTTONS_H: f32 = 34.;
+/// The buttons right on the picture: as tall as Play is there.
+pub const CINEMA_H: f32 = 42.;
 
 // Over the picture, which is the same on every theme.
 
@@ -37,6 +39,19 @@ pub fn crop_handle_edge() -> Hsla {
 /// Behind each line of subtitles, so white text reads on any picture.
 pub fn subtitle_backing() -> Hsla {
     black().opacity(0.6)
+}
+
+/// The seek bar's track right on the picture, and the edge around it that
+/// makes it stand out on a bright one.
+pub fn picture_track() -> Hsla {
+    white().opacity(0.38)
+}
+pub fn picture_edge() -> Hsla {
+    black().opacity(0.34)
+}
+/// The darkest the picture gets under the controls and the title in Cinema.
+pub fn cinema_shade() -> Hsla {
+    rgba(0x09090ce6).into()
 }
 
 /// Around a slider's white knob, so it stands out on a light island too.

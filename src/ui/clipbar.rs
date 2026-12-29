@@ -10,7 +10,7 @@ use crate::theme::{self, fs, mono_width};
 
 impl Player {
     /// The marks, the clip's length, and saving or trimming (or how that went).
-    pub(super) fn render_clip_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_clip_row(&self, cx: &mut Context<Self>) -> Div {
         let range = self.clip;
         let mark = |id: &'static str, name: &'static str, at: Option<f64>, key: &'static str, end: bool| {
             button(id, name, Kind::Plain, true)
@@ -38,7 +38,6 @@ impl Player {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_clip(cx)));
 
         div()
-            .mb(px(8.))
             .flex()
             .flex_wrap()
             .items_center()

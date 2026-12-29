@@ -37,6 +37,8 @@ const CHROME_HIDE_AFTER: Duration = Duration::from_millis(2200);
 /// Once the pointer has left the window. Not at once: Windows also says it
 /// left when it moves onto the title bar.
 const CHROME_HIDE_LEFT: Duration = Duration::from_millis(350);
+/// How long Cinema's volume slider stays after a key changed the volume.
+const VOLUME_SHOWN: Duration = Duration::from_millis(1500);
 /// How long a message stays; one that says something went wrong is longer to read.
 const OSD_FOR: Duration = Duration::from_millis(1200);
 const OSD_ERROR_FOR: Duration = Duration::from_millis(4500);
@@ -89,6 +91,8 @@ pub(crate) enum Menu {
     Speed,
     /// Sound and subtitle tracks.
     Tracks,
+    /// Clip, rotate, crop and save frame, where there is no room for the buttons.
+    Tools,
 }
 
 /// Where a long file went on from.
@@ -195,6 +199,14 @@ pub struct Player {
     pub(crate) fullscreen: bool,
     /// The window is too narrow for every button and the volume's number too.
     pub(crate) narrow: bool,
+    /// Too narrow for the tools beside floating controls: they are in a menu.
+    pub(crate) folded: bool,
+    /// In Cinema the volume slider is there only while it is used, and since when it is or isn't.
+    pub(crate) volume_open: bool,
+    pub(crate) volume_turned: Option<Instant>,
+    /// The pointer is on it.
+    pub(crate) volume_hovered: bool,
+    volume_task: Option<Task<()>>,
     /// The controls that float over the picture are shown (and in full screen
     /// the title with them).
     pub(crate) chrome_visible: bool,
@@ -329,6 +341,11 @@ impl Player {
             flash_task: None,
             fullscreen: false,
             narrow: false,
+            folded: false,
+            volume_open: false,
+            volume_turned: None,
+            volume_hovered: false,
+            volume_task: None,
             chrome_visible: true,
             chrome_gen: 0,
             could_hide: false,
@@ -721,6 +738,7 @@ impl Player {
     pub(crate) fn nudge_volume(&mut self, delta: f64, cx: &mut Context<Self>) {
         let target = ((self.volume + delta) * 100.0).round() / 100.0;
         self.set_volume(target, cx);
+        self.show_volume(cx);
         self.reveal_chrome(cx);
     }
 
@@ -728,8 +746,49 @@ impl Player {
         self.muted = !self.muted;
         self.engine.send(Command::SetMuted(self.muted));
         self.sound_changed(cx);
+        self.show_volume(cx);
         self.reveal_chrome(cx);
         cx.notify();
+    }
+
+    /// Opens the volume slider for a moment, or for as long as the pointer is on it.
+    pub(crate) fn show_volume(&mut self, cx: &mut Context<Self>) {
+        self.turn_volume(true, cx);
+        self.volume_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(VOLUME_SHOWN).await;
+                let used = this.update(cx, |player, cx| {
+                    let used = player.volume_hovered || player.drag == Some(Drag::Volume);
+                    if !used {
+                        player.turn_volume(false, cx);
+                    }
+                    used
+                });
+                if !used.unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(crate) fn hover_volume(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.volume_hovered = on;
+        if on {
+            self.volume_task = None;
+            self.turn_volume(true, cx);
+        } else if self.drag == Some(Drag::Volume) {
+            self.show_volume(cx);
+        } else {
+            self.turn_volume(false, cx);
+        }
+    }
+
+    fn turn_volume(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.volume_open != open {
+            self.volume_open = open;
+            self.volume_turned = Some(Instant::now());
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_rate(&mut self, rate: f64, cx: &mut Context<Self>) {

@@ -3,6 +3,7 @@
 
 use gpui::{prelude::*, *};
 
+use super::controls::shade;
 use super::measure;
 use crate::family::kit::{self, ISLAND_GAP, TITLEBAR_H, icon_button, info_panel, menu_row, name_button, popover, tip};
 use crate::family::panel::{Page, update_button};
@@ -28,14 +29,30 @@ impl Player {
     /// The title in full screen, over the picture. It comes and goes with the controls.
     pub(super) fn render_title_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let [left, right] = &self.title_bounds;
-        let actions = kit::group().gap(px(8.)).children(update_button(&self.settings, cx)).child(self.render_actions(cx));
+        let actions = |cx: &mut Context<Self>| {
+            kit::group().gap(px(8.)).children(update_button(&self.settings, cx)).child(self.render_actions(cx))
+        };
         let row = div().absolute().flex().items_center().justify_between().gap(px(8.));
+        if theme::cinema() {
+            // On the picture as well, which darkens under it too.
+            let row = theme::over_picture(|| {
+                row.top(px(8.))
+                    .left(px(12.))
+                    .right(px(12.))
+                    .text_color(theme::text())
+                    .child(div().relative().min_w_0().occlude().child(measure(left)).child(self.render_name(cx)))
+                    .child(div().relative().flex_none().occlude().child(measure(right)).child(actions(cx)))
+            });
+            let shade = div().absolute().inset_0().bg(shade(0.));
+            let all = div().absolute().top_0().left_0().right_0().h(px(TITLEBAR_H + 70.));
+            return self.fade("title", all.child(shade).child(row));
+        }
         let row = if theme::islands() {
             row.top(px(ISLAND_GAP))
                 .left(px(ISLAND_GAP))
                 .right(px(ISLAND_GAP))
                 .child(kit::island().relative().min_w_0().child(measure(left)).child(self.render_name(cx)))
-                .child(kit::island().relative().flex_none().child(measure(right)).child(actions))
+                .child(kit::island().relative().flex_none().child(measure(right)).child(actions(cx)))
         } else {
             right.set(Bounds::default());
             row.top_0()
@@ -49,7 +66,7 @@ impl Player {
                 .border_color(theme::border())
                 .child(measure(left))
                 .child(self.render_name(cx))
-                .child(actions)
+                .child(actions(cx))
         };
         self.fade("title", row)
     }

@@ -33,7 +33,10 @@ impl Playback {
             return shared.0.clone();
         }
         let playback = cx.new(|_| Self::load());
-        settings.update(cx, |s, cx| s.set_app_page("Playback", "play", playback.clone().into(), cx));
+        settings.update(cx, |s, cx| {
+            s.offer_cinema();
+            s.set_app_page("Playback", "play", playback.clone().into(), cx)
+        });
         cx.set_global(Shared(playback.clone()));
         playback
     }

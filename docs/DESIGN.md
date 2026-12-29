@@ -16,7 +16,8 @@ Reel's own.
    on, this is selected, this is the one thing to do.
 3. **Soft, not decorated.** Rounded panels, one hairline border, one shadow
    under what floats. No gradients, glows or tracked capitals. The app icon is
-   the one thing with depth.
+   the one thing with depth, and Cinema's shade the one gradient: it is what
+   makes controls right on the picture readable.
 4. **Everything has a key.** Every action has a shortcut, tooltips name it,
    and `?` lists them all. Tab goes through the controls, Enter or Space
    presses the one with the ring, and Esc goes back to the content.
@@ -49,7 +50,7 @@ background = "#141417"
 foreground = "#fafafa"   # every grey, border and fill is mixed from these two
 accent = ""              # "" = each app's own
 corners = "soft"         # sharp, soft, round
-bars = "islands"         # islands, bar
+bars = "islands"         # islands, bar, cinema (Reel)
 font = ""                # "" = Segoe UI Variable on Windows
 mono_font = ""           # "" = JetBrains Mono
 text_size = 100          # percent, 80 to 130
@@ -62,7 +63,7 @@ Settings > Look changes the same file, for all apps or only this one: the
 fonts too, from what is installed, and the text size. Any other color is for
 the file. Everything drawn has to
 work in all of it: light and dark, each kind of corners, 80 to 130% text,
-islands and one bar, and a change between them while the app runs.
+islands, one bar and Cinema, and a change between them while the app runs.
 
 ## Color
 
@@ -168,17 +169,28 @@ it has the full path, the picture's size and the length, Copy path and Show in
 folder. At the right, the update button when there is an update, then Open,
 Shortcuts and Settings.
 
-**The controls** are one group, so one wide island (at most 880 px, 14 px from
-the edges in a narrower window) or one bar, with two rows:
+**The controls** come in three styles (Settings > Look > Controls, `bars` in the
+theme file):
 
-| Row | |
+| Style | |
 | --- | --- |
-| Seek | the time, the seek bar, the length |
-| Buttons | at the left mute, volume and its number, speed, tracks; in the middle previous file, back, play, forward, next file; at the right clip, rotate, crop, save frame, full screen |
+| Islands | three islands over a seek bar that runs along the window's bottom edge, 14 px from the sides: mute, volume and the time at the left; previous file, back, play, forward, next file in the middle; speed, tracks, clip, rotate, crop, save frame, full screen at the right |
+| One bar | two rows on a bar under the picture: the time, the seek bar and the length; then mute, volume and its number, speed, tracks at the left, playing in the middle, the tools at the right |
+| Cinema | no panel: the picture darkens toward the bottom, and the seek bar and one row of buttons stand right on it, playing, mute and the time at the left, the rest at the right |
 
-- Play stands in the middle of the window, wider than the others and filled at
-  rest. In a narrow window the volume slider gives way first, then its
-  number.
+- Play is the one that stands out: a solid disc on its island, wider and filled
+  on the bar, the largest shape in Cinema. On islands and on the bar it stands
+  in the middle of the window.
+- With islands the picture shows between the parts and takes clicks there.
+- What is right on the picture (the seek bar with islands, everything in Cinema)
+  has the same colors on every theme, light on dark (`theme::over_picture`), and
+  the seek bar has a dark edge, for bright scenes.
+- In Cinema the volume slider opens while the pointer is on mute, and for a
+  moment when a key changes the volume.
+- Under 800 px, islands and Cinema put clip, rotate, crop and save frame in a
+  menu, lit while one of them is on, and leave out the length. On the bar the
+  volume slider gives way first, then its number.
+- `cinema` is Reel's alone. Picked for all apps, the others stay on islands.
 - Times are `m:ss` (`h:mm:ss` in a file over an hour) while a video plays,
   which is what people read them for. They go to the frame, `m:ss:ff`
   (hundredths when the frame rate isn't known), while a frame is being looked
@@ -195,12 +207,13 @@ the edges in a narrower window) or one bar, with two rows:
   pictures are listed, dimmed, with why they can't be shown.
 - The seek bar's track is 4 px and its hit area 24. What has played is in the
   accent. The white knob shows under the pointer and while dragging, and the
-  time under the pointer stands above it.
+  time under the pointer stands above it, and above the islands.
 - Rotate, crop, clip, mute and a speed other than normal are lit while they
   are on.
 - There are none on the empty screen: nothing to control.
 
-**Clipping** (`C`) adds a row above the seek bar: Start and End, which set the
+**Clipping** (`C`) adds a row above the controls, on an island of its own (at
+most 880 px) unless there is one bar: Start and End, which set the
 marks to the playhead, the clip's length, Exact or Fast, then Trim file, the
 primary Save clip and close. Exact starts and ends on the marked frames and is
 encoded again; Fast copies the file's own data, so it is quick and loses
@@ -229,15 +242,16 @@ first seconds or the last. Such a file goes on from there and says so at the
 top, with Start over (`Home`), for 8 s. The newest 100 are kept. Speed,
 rotation, crop and the subtitles chosen are not remembered.
 
-**The picture** runs to the window's edges, under the island: it isn't fitted
-above it, since the island goes away. With one bar it has what the bar leaves.
+**The picture** runs to the window's edges, under the controls: it isn't fitted
+above them, since they go away. With one bar it has what the bar leaves.
 
 **The screen** stays on while a video plays (`src/awake.rs`), and not for a file
 that is only sound, nor once the video is paused or over. There is no setting for it.
 
-**When the controls hide.** Only what floats over the picture hides: the island
-in a window, and in full screen the controls and the title with them, on
-islands or on two bars. One bar in a window never does.
+**When the controls hide.** Only what floats over the picture hides: islands and
+Cinema in a window, and in full screen the controls and the title with them, in
+any style (in Cinema the picture darkens under the title too). One bar in a
+window never does.
 
 - They fade out while a video plays and the pointer has rested for about 2 s,
   or has left the window. In full screen the cursor goes with them; in a window
@@ -267,7 +281,7 @@ picture's.
 
 **Crop mode** (`Shift C`) replaces the controls with the aspect ratios and the
 orientation swap, the crop's size in pixels with Full frame, and Cancel and
-Apply; keys still play and seek. The picture keeps 28 px clear of the edges and
+Apply, on islands in Cinema too; keys still play and seek. The picture keeps 28 px clear of the edges and
 stays clear of the controls and the full-screen title, so every handle can be
 reached. It is dimmed outside the crop; inside are rule-of-thirds lines. The
 frame is a hairline, with a round handle at each corner and a short bar on each

@@ -5,13 +5,13 @@
 //! │                                                          │
 //! │  stage: the picture, or what shows instead of it         │
 //! │                                                          │
-//! │    ╭─ controls: clipbar, seekbar, then the buttons ─╮    │
-//! │    ╰──── (cropbar takes their place while cropping) ╯    │
+//! │      controls: clipbar, seekbar and the buttons          │
+//! │      (cropbar takes their place while cropping)          │
 //! └──────────────────────────────────────────────────────────┘
 //! ```
 //!
-//! The controls float over the stage (an island, or full screen) or take a bar
-//! of their own below it. The shared widgets are in [`crate::family::kit`] and
+//! The controls float over the stage (islands, Cinema, or full screen) or take a
+//! bar of their own below it. The shared widgets are in [`crate::family::kit`] and
 //! the colors in [`crate::theme`]; the rules behind them are in docs/DESIGN.md.
 
 mod ask;
@@ -218,7 +218,9 @@ impl Player {
         self.engine.painted();
 
         self.keep_chrome(window, cx);
-        self.narrow = window.viewport_size().width < theme::fs(660.);
+        let width = window.viewport_size().width;
+        self.narrow = width < theme::fs(660.);
+        self.folded = width < theme::fs(800.);
 
         let title = if self.title.is_empty() { SharedString::from("Reel") } else { self.title.clone() };
         if title != self.window_title {
