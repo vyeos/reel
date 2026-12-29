@@ -8,7 +8,7 @@ use gpui::{prelude::*, *};
 
 use super::input::{InputEvent, TextInput};
 use super::kit::{self, icon};
-use super::look::{self as theme, fs, r};
+use super::look::{self as theme, fs, r, round};
 
 actions!(font_list, [Up, Down, PageUp, PageDown, Dismiss]);
 
@@ -124,7 +124,7 @@ impl FontList {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .rounded(r(8.))
+                    .rounded(r(round::ROW))
                     .cursor_pointer()
                     .when(row == self.at, |d| d.bg(theme::hover()))
                     .hover(|s| s.bg(theme::hover()))
@@ -146,7 +146,7 @@ impl Render for FontList {
         kit::surface()
             .key_context("FontList")
             .w(px(290.))
-            .rounded(r(12.))
+            .rounded(r(round::SMALL))
             .on_action(cx.listener(|this, _: &Up, _, cx| this.go_to(this.at.saturating_sub(1), ScrollStrategy::Top, cx)))
             .on_action(cx.listener(|this, _: &Down, _, cx| this.go_to(this.at + 1, ScrollStrategy::Bottom, cx)))
             .on_action(
@@ -157,18 +157,16 @@ impl Render for FontList {
             .child(
                 div()
                     .flex_none()
-                    .h(px(38.))
-                    .px(px(13.))
+                    .h(px(42.))
+                    .px(px(15.))
                     .flex()
                     .items_center()
                     .gap(px(9.))
-                    .border_b_1()
-                    .border_color(theme::border())
                     .child(icon("search", 14., theme::text_muted()))
                     .child(div().flex_1().min_w_0().h_full().child(self.search.clone())),
             )
             // As tall whatever is typed, so it doesn't jump.
-            .child(div().h(px(ROW_H * ROWS as f32 + 10.)).p(px(5.)).map(|d| {
+            .child(div().h(px(ROW_H * ROWS as f32 + 6.)).px(px(6.)).pb(px(6.)).map(|d| {
                 if count == 0 {
                     d.child(div().p(px(9.)).text_color(theme::text_faint()).child("No installed font has that in its name"))
                 } else {

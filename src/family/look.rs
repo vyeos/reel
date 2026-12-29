@@ -1,7 +1,10 @@
 //! The look every app draws with, worked out from the theme file
 //! ([`super::file`]): a background, a foreground and an accent become every
 //! grey, border and fill; the corners, fonts and text size apply to all of it.
-//! The same rules as Hull's, so the apps and the shell look like one family.
+//! The same rules as Hull's, so the apps and the shell look like one family: a
+//! panel is calm and nearly one color, and what stands on it is a plain fill.
+//! Nothing has an outline but the panel itself and the field that is typed
+//! into; space parts things, not lines. The accent means "on", and only that.
 //!
 //! Drawing code reads it through the functions here on every paint, so a
 //! change is [`set`] plus a redraw.
@@ -208,7 +211,8 @@ fn elevated_on(bg: Rgba, fg: Rgba, light: bool) -> Rgba {
 
 // Lines and fills
 
-const HOVER: f32 = 0.09;
+/// The strongest fill that text lies on (see [`Look::new`]).
+const HOVER: f32 = 0.12;
 
 pub fn border() -> Hsla {
     veil(if look().light { 0.12 } else { 0.08 })
@@ -217,16 +221,17 @@ pub fn border() -> Hsla {
 pub fn border_strong() -> Hsla {
     veil(if look().light { 0.18 } else { 0.14 })
 }
-/// Buttons, fields and groups at rest.
+/// What stands on a panel: a card, a button, a field, a group. It has no
+/// outline, so the fill alone has to show it.
 pub fn fill() -> Hsla {
-    veil(0.06)
+    veil(if look().light { 0.06 } else { 0.075 })
 }
 pub fn hover() -> Hsla {
-    veil(HOVER)
+    veil(if look().light { 0.10 } else { HOVER })
 }
 /// Selected, pressed or open.
 pub fn active() -> Hsla {
-    veil(0.14)
+    veil(if look().light { 0.13 } else { 0.17 })
 }
 /// Slider and progress tracks.
 #[allow(dead_code)]
@@ -287,14 +292,29 @@ pub fn on_danger() -> Hsla {
 
 // Shape, type and motion
 
+/// How round things are, for [`r`]. What lies in something else is less round
+/// than it by about the space between them.
+pub mod round {
+    /// Dialogs and Settings.
+    pub const PANEL: f32 = 22.;
+    /// What floats and is small: islands, menus, messages.
+    pub const SMALL: f32 = 16.;
+    /// A card on a panel.
+    pub const CARD: f32 = 14.;
+    /// A button, a field, a row under the pointer.
+    pub const ROW: f32 = 10.;
+    /// A key, a choice in a row of them, what lies in a card.
+    pub const CHIP: f32 = 7.;
+}
+
 /// A corner's radius with the theme's roundness. Circles use `rounded_full`.
 pub fn r(radius: f32) -> Pixels {
-    px(radius
-        * match look().corners {
-            Corners::Sharp => 0.22,
-            Corners::Soft => 1.,
-            Corners::Round => 1.45,
-        })
+    px(match look().corners {
+        Corners::Sharp => radius * 0.22,
+        Corners::Soft => radius,
+        // No more than a panel's contents leave room for.
+        Corners::Round => (radius * 1.45).min(radius.max(28.)),
+    })
 }
 /// Switches, sliders and round buttons: full circles, or nearly square when
 /// the theme asks for sharp corners.
@@ -331,9 +351,9 @@ pub fn float_shadow() -> Vec<BoxShadow> {
     let k = if look().light { 0.4 } else { 1. };
     vec![
         BoxShadow {
-            color: hsla(0., 0., 0., 0.42 * k),
-            offset: point(px(0.), px(10.)),
-            blur_radius: px(30.),
+            color: hsla(0., 0., 0., 0.38 * k),
+            offset: point(px(0.), px(12.)),
+            blur_radius: px(36.),
             spread_radius: px(-4.),
             inset: false,
         },

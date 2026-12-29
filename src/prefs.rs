@@ -99,11 +99,10 @@ fn file() -> Option<PathBuf> {
 impl Render for Playback {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let seek = self.seek;
-        div()
+        kit::card()
             .child(panel::row(
                 "Seek step",
                 Some("Left and Right, and the buttons beside Play".into()),
-                true,
                 kit::segments().children(SEEK_STEPS.iter().map(|&step| {
                     kit::segment(("seek-step", step as usize), format!("{step} s"), step == seek)
                         .on_click(cx.listener(move |this, _, _, cx| this.set_seek(step, cx)))
@@ -112,7 +111,6 @@ impl Render for Playback {
             .child(panel::row(
                 "Resume long videos",
                 Some("Go on where you stopped, from 5 minutes up".into()),
-                false,
                 kit::toggle("resume", self.resume, self.moved).on_click(cx.listener(|this, _, _, cx| this.flip_resume(cx))),
             ))
     }

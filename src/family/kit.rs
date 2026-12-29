@@ -1,5 +1,6 @@
-//! The building blocks every app draws with, in Hull's manner: soft panels,
-//! thin borders, quiet fills, the accent only for what is on or comes next.
+//! The building blocks every app draws with, in Hull's manner: calm panels,
+//! plain fills without outlines, space in place of lines, and the accent only
+//! for what is on or comes next.
 //! Sizes and radii are the ones in docs/DESIGN.md; nothing outside this file
 //! and [`super::panel`] should need to repeat them.
 
@@ -9,7 +10,7 @@ use gpui::{prelude::*, *};
 
 use super::focus::{self, control, ring};
 use super::look as theme;
-use super::look::{fs, r};
+use super::look::{fs, r, round};
 use super::menu;
 
 /// The title bar's height.
@@ -104,7 +105,7 @@ pub fn titlebar(
                     .items_center()
                     .justify_center()
                     .size(px(30.))
-                    .rounded(r(9.))
+                    .rounded(r(round::ROW))
                     .group_hover(id, move |s| s.bg(if closes { theme::danger() } else { theme::hover() }))
                     .child(
                         icon(name, 16., theme::text_muted())
@@ -199,7 +200,7 @@ pub fn cluster() -> Div {
         .min_w_0()
         .occlude()
         .when(theme::islands(), |d| {
-            d.rounded(r(10.)).bg(theme::fill()).border_1().border_color(theme::border())
+            d.rounded(r(11.)).p(px(1.)).bg(theme::fill())
         })
 }
 
@@ -211,7 +212,7 @@ pub fn island() -> Div {
         .gap(px(2.))
         .p(px(5.))
         .occlude()
-        .rounded(r(14.))
+        .rounded(r(round::SMALL))
         .bg(theme::elevated())
         .border_1()
         .border_color(theme::border_strong())
@@ -261,9 +262,14 @@ pub fn group() -> Div {
     div().flex().flex_none().items_center().gap(px(2.))
 }
 
-/// A thin rule between controls in a group.
+/// Parts the controls in a group: room, not a line.
 pub fn divider() -> Div {
-    div().flex_none().w(px(1.)).h(px(16.)).mx(px(5.)).bg(theme::border_strong())
+    div().flex_none().w(px(10.))
+}
+
+/// What belongs together, on a panel: a plain fill.
+pub fn card() -> Div {
+    div().flex().flex_col().px(px(14.)).py(px(4.)).rounded(r(round::CARD)).bg(theme::fill())
 }
 
 // Icons and text
@@ -299,10 +305,8 @@ pub fn keys(combo: &str) -> Div {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(r(5.))
+            .rounded(r(6.))
             .bg(theme::fill())
-            .border_1()
-            .border_color(theme::border())
             .font_family(theme::mono_font())
             .text_size(fs(11.))
             .text_color(theme::text_muted())
@@ -333,7 +337,7 @@ pub fn icon_button(id: impl Into<ElementId>, name: &str, on: bool, enabled: bool
         .items_center()
         .justify_center()
         .size(px(30.))
-        .rounded(r(9.))
+        .rounded(r(round::ROW))
         .when(on, |d| d.bg(theme::accent_subtle()))
         .when(enabled, |d| {
             control(d, ring(0., 0.))
@@ -355,7 +359,7 @@ pub enum Kind {
     Primary,
     /// Any other button.
     Plain,
-    /// In a bar, beside icon buttons: no outline.
+    /// In a bar, beside icon buttons: nothing around it.
     Quiet,
 }
 
@@ -370,18 +374,16 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Ki
         .flex()
         .items_center()
         .gap(px(8.))
-        .rounded(r(9.))
+        .rounded(r(round::ROW))
         .text_size(fs(12.5))
         .font_weight(FontWeight::MEDIUM)
         .map(|d| match kind {
             Kind::Primary => d.bg(theme::accent()).text_color(theme::on_accent()),
-            Kind::Plain => {
-                d.bg(theme::fill()).border_1().border_color(theme::border()).text_color(theme::text())
-            }
+            Kind::Plain => d.bg(theme::fill()).text_color(theme::text()),
             Kind::Quiet => d.text_color(theme::text_muted()),
         })
         .when(enabled, |d| {
-            let ring = ring(if kind == Kind::Plain { 1. } else { 0. }, pad);
+            let ring = ring(0., pad);
             // On the accent an accent ring wouldn't show.
             let ring = move |s| if kind == Kind::Primary { ring(s).border_color(theme::text()) } else { ring(s) };
             control(d, ring).cursor_pointer().map(|d| match kind {
@@ -408,11 +410,9 @@ pub fn segments() -> Div {
         .flex()
         .flex_none()
         .h(px(30.))
-        .p(px(2.))
-        .rounded(r(9.))
+        .p(px(3.))
+        .rounded(r(round::ROW))
         .bg(theme::fill())
-        .border_1()
-        .border_color(theme::border())
 }
 
 /// One of a few choices, side by side in [`segments`].
@@ -423,25 +423,25 @@ pub fn segment(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool
         .flex()
         .items_center()
         .justify_center()
-        .rounded(r(7.))
+        .rounded(r(round::CHIP))
         .cursor_pointer()
         .whitespace_nowrap()
         .text_size(fs(12.))
         .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
         .text_color(if on { theme::text() } else { theme::text_muted() })
-        .map(|d| if on { d.bg(theme::active()) } else { d.hover(|s| s.text_color(theme::text())) })
+        .map(|d| if on { d.bg(theme::active()) } else { d.hover(|s| s.bg(theme::fill()).text_color(theme::text())) })
         .child(text.into())
 }
 
 /// A choice on its own in a bar (an aspect ratio, match case).
 pub fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -> Stateful<Div> {
-    control(div().id(id), ring(0., 9.))
+    control(div().id(id), ring(0., 10.))
         .flex_none()
-        .h(px(28.))
-        .px(px(9.))
+        .h(px(30.))
+        .px(px(10.))
         .flex()
         .items_center()
-        .rounded(r(8.))
+        .rounded(r(round::ROW))
         .cursor_pointer()
         .text_size(fs(12.))
         .font_weight(FontWeight::MEDIUM)
@@ -458,7 +458,8 @@ pub fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool) -
 
 /// A switch. `moved`: it was just flipped, so the knob slides over.
 pub fn toggle(id: &'static str, on: bool, moved: bool) -> Stateful<Div> {
-    let place = move |t: f32| px(3. + 18. * if on { t } else { 1. - t });
+    // Inside the 1 px edge that shows the keyboard's ring.
+    let place = move |t: f32| px(2. + 20. * if on { t } else { 1. - t });
     let knob = div().absolute().top(px(2.)).size(px(18.)).rounded(theme::pill()).bg(gpui::white());
     // The knob is placed from the edge: no border to push it.
     control(div().id(id), |s| s.border_color(theme::text()))
@@ -473,7 +474,7 @@ pub fn toggle(id: &'static str, on: bool, moved: bool) -> Stateful<Div> {
             if on {
                 d.bg(theme::accent()).border_color(theme::accent())
             } else {
-                d.bg(theme::active()).border_color(theme::border())
+                d.bg(theme::track()).border_color(gpui::transparent_black())
             }
         })
         .child(if moved && !theme::still() {
@@ -488,17 +489,18 @@ pub fn toggle(id: &'static str, on: bool, moved: bool) -> Stateful<Div> {
         })
 }
 
-/// The box of a text field, 30 px tall.
+/// The box of a text field, 30 px tall. The one that is typed into has the
+/// accent around it: the only outline there is.
 pub fn field(focused: bool) -> Div {
     div()
         .flex()
         .items_center()
         .h(px(30.))
         .px(px(10.))
-        .rounded(r(9.))
+        .rounded(r(round::ROW))
         .bg(theme::fill())
         .border_1()
-        .border_color(if focused { theme::accent() } else { theme::border() })
+        .border_color(if focused { theme::accent() } else { gpui::transparent_black() })
 }
 
 // Things that float
@@ -548,7 +550,7 @@ pub fn dismiss_layer() -> Stateful<Div> {
 
 /// The menu's panel.
 pub fn menu(id: &'static str) -> Stateful<Div> {
-    surface().id(id).min_w(px(200.)).p(px(5.)).rounded(r(12.))
+    surface().id(id).min_w(px(200.)).p(px(6.)).rounded(r(round::SMALL))
 }
 
 /// One choice in a [`menu`]: its label, a tick when it is the current one, and
@@ -583,7 +585,7 @@ pub(super) fn menu_row_at(
         .flex()
         .items_center()
         .gap(px(12.))
-        .rounded(r(8.))
+        .rounded(r(round::ROW))
         .text_color(if on || at { theme::text() } else { theme::text_muted() })
         .when(at, |d| d.bg(theme::hover()))
         .map(|d| {
@@ -615,7 +617,7 @@ pub fn menu_heading(text: &str) -> Div {
 }
 
 pub fn menu_separator() -> Div {
-    div().flex_none().h(px(1.)).my(px(5.)).mx(px(4.)).bg(theme::border())
+    div().flex_none().h(px(9.))
 }
 
 /// A dialog in the middle of the window, over a scrim. Put the content on
@@ -635,7 +637,7 @@ pub fn dialog_layer(id: &'static str, card: impl IntoElement) -> Stateful<Div> {
         .child(focus::keep(card))
 }
 
-/// The dialog itself: 16 px corners, 20 px around its content, which stacks
+/// The dialog itself: 22 px around its content, which stacks
 /// with 10 px between.
 pub fn dialog(id: &'static str, width: f32) -> Stateful<Div> {
     surface()
@@ -643,9 +645,9 @@ pub fn dialog(id: &'static str, width: f32) -> Stateful<Div> {
         .w(px(width))
         .max_w_full()
         .max_h_full()
-        .p(px(20.))
+        .p(px(22.))
         .gap(px(10.))
-        .rounded(r(16.))
+        .rounded(r(round::PANEL))
         .on_click(|_, _, cx| cx.stop_propagation())
 }
 
@@ -681,7 +683,7 @@ pub fn name_button(name: SharedString, enabled: bool, open: bool) -> Stateful<Di
         .items_center()
         .gap(px(5.))
         .min_w_0()
-        .rounded(r(9.))
+        .rounded(r(round::ROW))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if enabled { theme::text() } else { theme::text_faint() })
         .when(enabled, |d| {
@@ -734,7 +736,7 @@ impl Render for Tip {
             .pl(px(10.))
             .pr(px(if self.keys.is_some() { 6. } else { 10. }))
             .py(px(5.))
-            .rounded(r(9.))
+            .rounded(r(round::ROW))
             .text_size(fs(12.5))
             .when(self.path, |d| d.max_w(px(420.)).font_family(theme::mono_font()).text_size(fs(11.)).line_height(px(16.)))
             // In a box of its own a long path wraps; in the row it would run out of it.
@@ -772,7 +774,7 @@ pub fn osd(text: SharedString, generation: usize) -> impl IntoElement {
             .max_w(px(520.))
             .px(px(14.))
             .py(px(7.))
-            .rounded(r(14.))
+            .rounded(r(round::SMALL))
             .bg(theme::elevated())
             .border_1()
             .border_color(theme::border_strong())

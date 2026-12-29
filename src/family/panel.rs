@@ -21,7 +21,7 @@ use super::file::{self, Bars, Choice, Corners, DARK, Edit, LIGHT, State, Theme};
 use super::fonts::{FontEvent, FontList};
 use super::kit::{self, Kind, button, heading, icon, icon_button, keys, segment, segments, tip, toggle};
 use super::focus::{control, ring};
-use super::look::{self as theme, fs, r};
+use super::look::{self as theme, fs, r, round};
 use super::update::{self, Install, Prepared, Version};
 
 /// How often the theme file is looked at for changes made elsewhere.
@@ -479,20 +479,19 @@ pub fn update_button(settings: &Entity<Settings>, cx: &App) -> Option<AnyElement
 
 // Drawing
 
-/// One setting: its name (and a few words about it), and its control.
-/// `first` has no line above it.
-pub fn row(name: &'static str, about: Option<SharedString>, first: bool, control: impl IntoElement) -> Div {
+/// One setting: its name (and a few words about it), and its control. Rows
+/// that belong together lie on one [`kit::card`].
+pub fn row(name: &'static str, about: Option<SharedString>, control: impl IntoElement) -> Div {
     div()
         .flex_none()
-        .min_h(px(48.))
-        .py(px(8.))
+        .min_h(px(44.))
+        .py(px(7.))
         .flex()
         .flex_wrap()
         .items_center()
         .justify_between()
         .gap_x(px(16.))
         .gap_y(px(6.))
-        .when(!first, |d| d.border_t_1().border_color(theme::border()))
         .child(
             div()
                 .flex()
@@ -562,21 +561,34 @@ impl Settings {
         div()
             .flex()
             .flex_col()
-            .child(row("Background", None, true, backdrops))
-            .child(row("Accent", None, false, div().flex().gap(px(2.)).children(accents)))
-            .child(row("Corners", None, false, self.choice::<Corners>("corners", t.corners, cx)))
-            .child(row("Controls", None, false, self.render_bars(cx)))
-            .child(self.font_row("font", "Font", &t.font, theme::ui_font(), window, cx))
-            .child(self.font_row("mono_font", "Font for numbers and keys", &t.mono_font, theme::mono_font(), window, cx))
-            .child(row("Text size", None, false, self.text_size(cx)))
-            .child(row(
+            .gap(px(12.))
+            .child(
+                kit::card()
+                    .child(row("Background", None, backdrops))
+                    .child(row("Accent", None, div().flex().gap(px(2.)).children(accents)))
+                    .child(row("Corners", None, self.choice::<Corners>("corners", t.corners, cx)))
+                    .child(row("Controls", None, self.render_bars(cx))),
+            )
+            .child(
+                kit::card()
+                    .child(self.font_row("font", "Font", &t.font, theme::ui_font(), window, cx))
+                    .child(self.font_row(
+                        "mono_font",
+                        "Font for numbers and keys",
+                        &t.mono_font,
+                        theme::mono_font(),
+                        window,
+                        cx,
+                    ))
+                    .child(row("Text size", None, self.text_size(cx))),
+            )
+            .child(kit::card().child(row(
                 "Theme file",
                 Some("For any other color".into()),
-                false,
                 button("theme-file", "Show file", Kind::Plain, true).on_click(cx.listener(|s, _, _, cx| s.show_file(cx))),
-            ))
+            )))
             .when_some(self.error.clone(), |d, error| {
-                d.child(div().pt(px(6.)).text_size(fs(12.)).text_color(theme::danger()).child(error))
+                d.child(div().px(px(14.)).text_size(fs(12.)).text_color(theme::danger()).child(error))
             })
     }
 
@@ -613,7 +625,7 @@ impl Settings {
         let about = missing.then(|| format!("{chosen} isn't installed").into());
         let list = self.fonts_in(window, cx).filter(|f| f.0 == key).map(|f| f.1.clone());
         let open = list.is_some();
-        let button = control(div().id(key), |s| s.border_2().border_color(theme::accent()).pl(px(11.)).pr(px(8.)))
+        let button = control(div().id(key), |s| s.border_2().border_color(theme::accent()).pl(px(10.)).pr(px(7.)))
             .w(px(230.))
             .h(px(30.))
             .pl(px(12.))
@@ -621,10 +633,8 @@ impl Settings {
             .flex()
             .items_center()
             .gap(px(8.))
-            .rounded(r(9.))
+            .rounded(r(round::ROW))
             .bg(if open { theme::active() } else { theme::fill() })
-            .border_1()
-            .border_color(theme::border())
             .cursor_pointer()
             .when(!open, |d| d.hover(|s| s.bg(theme::hover())))
             .child(kit::one_line(used.clone()).flex_1().font_family(used))
@@ -635,7 +645,7 @@ impl Settings {
             .child(button)
             // Upward: the fonts are near the bottom, where there is no room for it.
             .children(list.map(|list| kit::popover(Anchor::TopRight, Anchor::BottomRight, list)));
-        row(name, about, false, button)
+        row(name, about, button)
     }
 
     /// The list of fonts, in the window it was opened in: Leaf shows the same
@@ -673,17 +683,18 @@ impl Settings {
     }
 
     fn render_shortcuts(&self) -> Div {
-        div().flex().flex_col().gap(px(18.)).children(self.shortcuts.iter().map(|(group, rows)| {
-            div().flex().flex_col().child(heading(group.clone()).pb(px(6.))).children(rows.iter().map(|(combo, what)| {
+        div().flex().flex_col().gap(px(16.)).children(self.shortcuts.iter().map(|(group, rows)| {
+            let rows = kit::card().children(rows.iter().map(|(combo, what)| {
                 div()
-                    .min_h(px(30.))
+                    .min_h(px(34.))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(16.))
                     .child(div().min_w_0().child(what.clone()))
                     .child(keys(combo))
-            }))
+            }));
+            div().flex().flex_col().child(heading(group.clone()).px(px(14.)).pb(px(7.))).child(rows)
         }))
     }
 
@@ -720,13 +731,10 @@ impl Settings {
         };
         let auto = self.auto_update;
 
-        div()
-            .flex()
-            .flex_col()
+        kit::card()
             .child(row(
                 "Update automatically",
                 Some("Looks for a new version every few hours".into()),
-                true,
                 toggle("update-auto", auto, self.flipped).on_click(cx.listener(move |s, _, _, cx| {
                     s.flipped = true;
                     s.set_auto_update(!auto, cx)
@@ -734,13 +742,11 @@ impl Settings {
             ))
             .child(
                 div()
-                    .py(px(12.))
+                    .py(px(10.))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(16.))
-                    .border_t_1()
-                    .border_color(theme::border())
                     .child(
                         div()
                             .flex_1()
@@ -777,14 +783,15 @@ impl Render for Settings {
 
         let sidebar = div()
             .flex_none()
-            .w(px(158.))
+            .w(px(166.))
             .h_full()
-            .p(px(10.))
+            .p(px(12.))
             .flex()
             .flex_col()
             .gap(px(3.))
-            .border_r_1()
-            .border_color(theme::border())
+            // Its own corners: nothing is clipped to the window's.
+            .rounded_l(r(round::PANEL))
+            .bg(theme::stage().opacity(0.5))
             .children(pages.into_iter().enumerate().map(|(i, (to, name, glyph))| {
                 let on = to == page;
                 control(div().id(("page", i)), ring(0., 10.))
@@ -793,11 +800,11 @@ impl Render for Settings {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .rounded(r(9.))
+                    .rounded(r(round::ROW))
                     .cursor_pointer()
                     .map(|d| {
                         if on {
-                            d.bg(theme::hover()).font_weight(FontWeight::SEMIBOLD)
+                            d.bg(theme::active()).font_weight(FontWeight::SEMIBOLD)
                         } else {
                             d.text_color(theme::text_muted()).hover(|s| s.bg(theme::fill()).text_color(theme::text()))
                         }
@@ -822,13 +829,13 @@ impl Render for Settings {
 
         let head = div()
             .flex_none()
-            .h(px(54.))
-            .pl(px(22.))
-            .pr(px(12.))
+            .h(px(60.))
+            .pl(px(34.))
+            .pr(px(14.))
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(div().flex_1().text_size(fs(17.)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().flex_1().text_size(fs(18.)).font_weight(FontWeight::SEMIBOLD).child(title))
             .when(page == Page::Look, |d| {
                 d.when(self.changed(), |d| {
                     d.child(
@@ -860,11 +867,11 @@ impl Render for Settings {
             kit::surface()
                 .id("settings-window")
                 .flex_row()
-                .w(px(660.))
-                .h(px(492.))
+                .w(px(700.))
+                .h(px(540.))
                 .max_w_full()
                 .max_h_full()
-                .rounded(r(16.))
+                .rounded(r(round::PANEL))
                 .overflow_hidden()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .on_key_down(move |event, window, cx| {
@@ -882,8 +889,8 @@ impl Render for Settings {
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&scrolled)
-                            .px(px(22.))
-                            .pb(px(18.))
+                            .px(px(20.))
+                            .pb(px(20.))
                             .child(content),
                     ),
                 ),
