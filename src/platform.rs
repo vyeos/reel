@@ -50,6 +50,31 @@ pub fn hide_cursor(window: &mut Window, cx: &mut App) {
     cx.set_cursor_hide_mode(before);
 }
 
+/// Whether reading a bit of `path` is quick and costs nothing: not on a network drive,
+/// nor in the cloud alone. Not for the UI thread.
+pub fn is_at_hand(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        const DRIVE_REMOTE: u32 = 4;
+        // FILE_ATTRIBUTE_OFFLINE, _RECALL_ON_OPEN and _RECALL_ON_DATA_ACCESS.
+        const ELSEWHERE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+        let Some(root) = path.ancestors().last() else { return false };
+        let root: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: a string that ends in zero.
+        let remote = unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_REMOTE;
+        !remote && path.metadata().is_ok_and(|m| m.file_attributes() & ELSEWHERE == 0)
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_file()
+    }
+}
+
 /// Turns a `file://` URL from the system's "open file" event into a path,
 /// decoding `%20`-style escapes. Other kinds of URL give `None`.
 pub fn file_url_to_path(url: &str) -> Option<std::path::PathBuf> {

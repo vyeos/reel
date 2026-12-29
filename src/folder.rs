@@ -13,6 +13,11 @@ pub fn is_media(path: &Path) -> bool {
     is(path, VIDEO) || is(path, SOUND)
 }
 
+/// Whether the name says it is only sound.
+pub fn is_sound(path: &Path) -> bool {
+    is(path, SOUND)
+}
+
 /// The files next to `path` that are of its kind (videos with a video, sound
 /// with sound), itself among them, ordered by name with numbers by value.
 pub fn siblings(path: &Path) -> Vec<PathBuf> {

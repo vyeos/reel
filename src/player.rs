@@ -2,6 +2,7 @@
 //! pointer. What it looks like is in [`crate::ui`].
 
 mod export;
+mod previews;
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -22,13 +23,14 @@ use crate::frame::{Picture, frame_path, with_png_extension};
 use crate::keys;
 use crate::memory::{Memory, Sound};
 use crate::platform;
-use crate::prefs::Playback;
+use crate::prefs::{Offer, Playback};
 use crate::replace::{name, unasked};
 use crate::shown::Shown;
 use crate::theme;
 use crate::times::{at_most, format_exact, format_time};
 
 pub(crate) use export::{Answer, Ask, ClipNote, ClipRange, Export, ExportKind, Question, Unsaved};
+pub(crate) use previews::{CARD_PICTURE, GoingOn, Previews};
 
 pub(crate) const SPEEDS: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
 pub(crate) const VOLUME_STEP: f64 = 0.05;
@@ -44,6 +46,8 @@ const OSD_FOR: Duration = Duration::from_millis(1200);
 const OSD_ERROR_FOR: Duration = Duration::from_millis(4500);
 /// How long Play or Pause shows in the middle of the picture.
 pub(crate) const FLASH_FOR: Duration = Duration::from_millis(550);
+/// How long a key's seek shows on the picture. More presses in that time add up.
+pub(crate) const SOUGHT_FOR: Duration = Duration::from_millis(800);
 /// How long "Start over" is offered after a long video went on where it was left.
 const RESUMED_FOR: Duration = Duration::from_secs(8);
 /// While a video plays the clock and the seek bar are drawn again this often at
@@ -103,6 +107,16 @@ pub(crate) enum Menu {
     Tracks,
     /// Clip, rotate, crop and save frame, where there is no room for the buttons.
     Tools,
+}
+
+/// How far the arrow keys went, all presses in a row together.
+#[derive(Clone, Copy)]
+pub(crate) struct Sought {
+    /// Seconds, less than 0 for back.
+    pub(crate) by: f64,
+    /// Where that began, and where it is now.
+    pub(crate) from: f64,
+    pub(crate) to: f64,
 }
 
 /// Where a long file went on from.
@@ -210,6 +224,17 @@ pub struct Player {
     pub(crate) flash: Option<&'static str>,
     pub(crate) flash_gen: usize,
     flash_task: Option<Task<()>>,
+    pub(crate) sought: Option<Sought>,
+    pub(crate) sought_gen: usize,
+    sought_task: Option<Task<()>>,
+    pub(crate) previews: Previews,
+    /// What the welcome page offers to go on with.
+    pub(crate) unfinished: Vec<GoingOn>,
+    unfinished_task: Option<Task<()>>,
+    /// The setting that list was made with.
+    offered: Offer,
+    /// Device pixels in a logical one.
+    scale: f32,
 
     pub(crate) fullscreen: bool,
     /// The window is too narrow for every button and the volume's number too.
@@ -259,7 +284,10 @@ impl Player {
             // The title bar shows the update button.
             cx.observe(&settings, |_, _, cx| cx.notify()),
             // Tooltips name the seek step.
-            cx.observe(&playback, |_, _, cx| cx.notify()),
+            cx.observe(&playback, |this, _, cx| {
+                this.offer_changed(cx);
+                cx.notify()
+            }),
         ];
         let (wake_tx, wake_rx) = flume::bounded::<()>(1);
         let engine = Engine::spawn(wake_tx);
@@ -293,7 +321,7 @@ impl Player {
         #[cfg(windows)]
         engine.send(Command::LeaveOnCard(true));
 
-        Self {
+        let mut player = Self {
             engine,
             commands,
             focus_handle: cx.focus_handle(),
@@ -362,6 +390,14 @@ impl Player {
             flash: None,
             flash_gen: 0,
             flash_task: None,
+            sought: None,
+            sought_gen: 0,
+            sought_task: None,
+            previews: Previews::default(),
+            unfinished: Vec::new(),
+            unfinished_task: None,
+            offered: Offer::Nothing,
+            scale: 1.,
             fullscreen: false,
             narrow: false,
             folded: false,
@@ -382,7 +418,10 @@ impl Player {
             last_poke: Instant::now(),
             _pump: pump,
             _driver: driver,
-        }
+        };
+        player.scale = window.scale_factor();
+        player.offer_changed(cx);
+        player
     }
 
     // ----- engine plumbing -------------------------------------------------
@@ -584,6 +623,10 @@ impl Player {
         self.crop_drag = None;
         self.resuming = None;
         self.resumed = None;
+        self.sought = None;
+        self.previews.clear();
+        self.unfinished.clear();
+        self.unfinished_task = None;
         self.list_folder(cx);
         cx.notify();
         if self.swapping.as_ref() == Some(&path) {
@@ -780,6 +823,33 @@ impl Player {
     pub(crate) fn seek_step(&mut self, direction: f64, cx: &mut Context<Self>) {
         let step = f64::from(self.playback.read(cx).seek);
         self.seek_by(direction * step, cx);
+    }
+
+    /// The same by a key, which shows on the picture how far that went: nobody looks
+    /// at the seek bar for it.
+    pub(crate) fn seek_key(&mut self, direction: f64, cx: &mut Context<Self>) {
+        let from = self.snap.position;
+        self.seek_step(direction, cx);
+        let by = self.snap.position - from;
+        if !self.ready() || by.abs() < 0.5 {
+            // At the start or the end already.
+            return;
+        }
+        let before = self.sought.filter(|before| before.by * by > 0.);
+        self.sought = Some(Sought {
+            by: by + before.map_or(0., |before| before.by),
+            from: before.map_or(from, |before| before.from),
+            to: self.snap.position,
+        });
+        self.sought_gen += 1;
+        self.sought_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SOUGHT_FOR).await;
+            this.update(cx, |player, cx| {
+                player.sought = None;
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     pub(crate) fn seek_by(&mut self, delta: f64, cx: &mut Context<Self>) {

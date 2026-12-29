@@ -43,7 +43,10 @@ Three styles, picked in Settings > Look > Controls (`bars` in the theme file):
 
 **The seek bar** is a line of 4 px in a hit area of 24. Under the pointer and
 while dragging it grows to 8, with a knob, and the time there stands over it,
-clear of the islands and the clip's row. What has played is in the accent. With
+clear of the islands and the clip's row. Over the time is a small picture of that
+moment, turned and cropped like the video, once it is there: the time doesn't wait
+for it, and the last picture stays until the next one is ready, so that nothing
+blinks. What has played is in the accent. With
 the islands it is the lowest thing in the window, and listens down to the edge and
 out to both sides: in full screen, a pointer thrown into the bottom is on it.
 
@@ -90,6 +93,10 @@ there. Nothing stays: a video is often paused to look at the picture.
 **Messages** are for what the controls don't show (a turn, a saved frame), at the
 top, for 1.2 s, or 4.5 s when something went wrong. Volume, speed, seeking and
 marks show on the controls, which come up instead: nothing is said twice.
+
+**A seek with a key** also shows how far, at the side it goes to: presses in the
+same direction add up while they follow each other ("15 s"), which the seek bar
+can't tell. Nothing shows at the very start or end, where nothing moves.
 
 **Subtitles** are white on 60% black, a box for each line, at the bottom of the
 picture and above the controls while those show. Their size follows the
@@ -140,7 +147,11 @@ answer that loses nothing. The one that can't be undone has no key.
 
 ## Other states
 
-- **Empty:** the app's icon, "Open a video", two buttons, the formats.
+- **Empty:** the app's icon, "Open a video", two buttons, the formats. When long
+  videos were left in the middle, Continue watching instead: up to six of them,
+  the last watched first, each a picture of where it was left with how much of it
+  is done and how long is left. Files that are gone are left out. A right click
+  takes one off the list.
 - **Opening:** a line along the top edge, and the file's name when it takes a
   moment.
 - **Only sound:** a speaker, the file's name and its length.
@@ -149,9 +160,14 @@ answer that loses nothing. The one that can't be undone has no key.
 
 ## Settings of its own
 
-The Playback page (`src/prefs.rs`) has two: how far a seek goes, and Resume long
-videos. That one is a setting because it keeps a list of what was watched, which
-not everybody wants; turning it off deletes the list.
+The Playback page (`src/prefs.rs`) has four:
+
+- **Seek step:** how far the arrows go.
+- **Previews:** the small pictures over the seek bar.
+- **Resume long videos.** A setting because it keeps a list of what was watched,
+  which not everybody wants; turning it off deletes the list.
+- **Continue watching,** while that is on: with pictures, with names only, or not
+  at all, for who shares a screen.
 
 What is remembered otherwise is the volume. Files of 5 minutes and up go on
 where they were left, unless that was in the first seconds or the last, and say

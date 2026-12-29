@@ -8,7 +8,7 @@ key. It can also cut a clip out of a file, crop, turn, and copy a frame.
 Written in Rust with [GPUI](https://gpui.rs).
 
 <p align="center">
-  <img src="docs/screenshots/playing.png" alt="Reel paused on a dusk landscape, with the seek bar and controls below" width="900">
+  <img src="docs/screenshots/playing.png" alt="Reel paused on a dusk landscape, with a small picture of a later moment over the seek bar" width="900">
 </p>
 
 ## What it does
@@ -18,10 +18,12 @@ Written in Rust with [GPUI](https://gpui.rs).
 - Open a file with `Ctrl O`, by dropping it on the window, with Open with, or as
   `reel clip.mp4`. It plays in the window that is there; start Reel again for a
   second one.
-- Seek by 5, 10, 15 or 30 seconds, drag the seek bar with the time over the
-  pointer, or go frame by frame (`.` and `,`). Paused, times read to the frame.
+- Seek by 5, 10, 15 or 30 seconds, drag the seek bar with a small picture and the
+  time over the pointer, or go frame by frame (`.` and `,`). Paused, times read to
+  the frame.
 - Files of 5 minutes and up go on where you stopped, with **Start over** one key
-  away (`Home`). Can be turned off.
+  away (`Home`). **Continue watching** has them ready when Reel starts, with
+  pictures or only names. Each of these can be turned off.
 - Next and previous file in the folder (`N`, `P`), 0.25× to 3× speed, and the
   volume on the mouse wheel.
 - Choose the sound track and the subtitles, or load an `.srt`: drop it on the

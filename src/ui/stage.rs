@@ -6,23 +6,21 @@ use std::time::Duration;
 use gpui::{prelude::*, *};
 
 use super::cropbar::{crop_area, handle_cursor, paint_crop};
-use crate::assets::LOGO;
 use crate::crop::Handle;
 use crate::engine::{Command, Status};
 use crate::family::kit::{self, ISLAND_GAP, ISLAND_H, Kind, button, hint, icon, mono};
 use crate::family::look::round;
 use crate::family::menu;
-use crate::family::panel::Page;
 use crate::keys::{
     COPY_KEYS, CopyFrame, LoadSubtitles, NextFile, OPEN_KEYS, Open, PreviousFile, RotateCw, SETTINGS_KEYS, SaveFrame,
     ToggleClip, ToggleCrop, ToggleFullscreen, ToggleHelp, TogglePlay, ToggleSettings,
 };
-use crate::player::{CropDrag, FLASH_FOR, FORMATS, Player, crop_to_screen};
+use crate::player::{CropDrag, FLASH_FOR, Player, SOUGHT_FOR, Sought, crop_to_screen};
 use crate::theme::{self, fs, r};
 use crate::times::format_time;
 
 impl Player {
-    pub(super) fn render_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_stage(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commands = self.commands.clone();
         let viewport = self.viewport.clone();
         let image = self.image.clone();
@@ -120,13 +118,16 @@ impl Player {
                 .size_full(),
             )
             .map(|d| match &self.snap.status {
-                Status::Idle => d.child(self.render_empty(cx)),
+                Status::Idle => d.child(self.render_welcome(window, cx)),
                 Status::Loading => d.child(self.render_loading()),
                 Status::Error(message) => d.child(self.render_error(message.clone(), cx)),
                 Status::Ready if !self.snap.has_video => d.child(self.render_audio_only()),
                 Status::Ready => d,
             })
             .when_some(self.flash, |d, name| d.child(render_flash(name, self.flash_gen)))
+            .when_some(self.sought.filter(|_| editing.is_none()), |d, sought| {
+                d.child(self.render_sought(sought))
+            })
             .when_some(self.snap.subtitle.clone().filter(|_| editing.is_none() && self.ready()), |d, text| {
                 d.child(self.render_subtitle(&text))
             })
@@ -221,6 +222,48 @@ impl Player {
         div().absolute().top(px(ISLAND_GAP)).left_0().right_0().flex().justify_center().child(island)
     }
 
+    /// How far the arrow keys went and where that is, at the side they went to.
+    fn render_sought(&self, sought: Sought) -> impl IntoElement {
+        let back = sought.by < 0.;
+        let arrow = icon(if back { "back" } else { "forward" }, 26., theme::on_badge());
+        let far = div()
+            .text_size(fs(15.))
+            .line_height(fs(20.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(format!("{} s", sought.by.abs().round()));
+        let place = mono(11.5)
+            .line_height(fs(16.))
+            .text_color(theme::on_badge().opacity(0.72))
+            .child(format_time(sought.to, self.snap.duration));
+        let badge = div()
+            .min_w(fs(96.))
+            .px(px(16.))
+            .pt(px(12.))
+            .pb(px(12.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .rounded(r(round::PANEL))
+            .bg(theme::badge())
+            .text_color(theme::on_badge())
+            .child(arrow.mb(px(3.)))
+            .child(far)
+            .child(place);
+        let badge = if theme::still() {
+            badge.into_any_element()
+        } else {
+            // There at once and for as long as it takes to read, then gone.
+            const FADE: f32 = 0.25;
+            let fade = Animation::new(SOUGHT_FOR);
+            badge
+                .with_animation(("sought", self.sought_gen), fade, |el, t| el.opacity(((1. - t) / FADE).min(1.)))
+                .into_any_element()
+        };
+        // Clear of the middle, where Play and Pause show, and of what is looked at there.
+        let side = div().absolute().top_0().bottom_0().w(relative(0.36)).flex().items_center().justify_center();
+        if back { side.left_0().child(badge) } else { side.right_0().child(badge) }
+    }
+
     /// What is said, at the bottom of the picture, and over the controls while they show.
     fn render_subtitle(&self, text: &str) -> impl IntoElement {
         let height = f32::from(self.picture.get().size.height);
@@ -249,28 +292,6 @@ impl Player {
             .line_height(relative(1.3))
             .font_weight(FontWeight::MEDIUM)
             .children(lines)
-    }
-
-    fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        kit::empty_state(
-            LOGO,
-            "Open a video",
-            "Drop one anywhere in this window, or browse for it.",
-            div()
-                .flex()
-                .gap(px(8.))
-                .child(
-                    button("open-file", "Open file", Kind::Primary, true)
-                        .child(hint(OPEN_KEYS, Kind::Primary))
-                        .on_click(cx.listener(|this, _, _, cx| this.prompt_open(cx))),
-                )
-                .child(
-                    button("show-shortcuts", "Shortcuts", Kind::Plain, true)
-                        .child(hint("?", Kind::Plain))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(Page::Shortcuts, cx))),
-                ),
-            Some(mono(11.).text_center().text_color(theme::text_faint()).child(FORMATS).into_any_element()),
-        )
     }
 
     /// The line along the top, and words only when it takes a while.

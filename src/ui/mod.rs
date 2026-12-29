@@ -21,6 +21,7 @@ mod cropbar;
 mod seekbar;
 mod stage;
 mod titlebar;
+mod welcome;
 
 use controls::SPEEDS_IN_ROW;
 
@@ -61,12 +62,12 @@ impl Render for Player {
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.toggle_play(cx)))
             .on_action(cx.listener(|this, _: &SeekBack, window, cx| {
                 if !this.step_speeds(-1, window, cx) {
-                    this.seek_step(-1.0, cx);
+                    this.seek_key(-1.0, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SeekForward, window, cx| {
                 if !this.step_speeds(1, window, cx) {
-                    this.seek_step(1.0, cx);
+                    this.seek_key(1.0, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &VolumeUp, window, cx| {
@@ -163,7 +164,7 @@ impl Render for Player {
                 .size_0(),
             )
             .when(!fullscreen, |d| d.child(self.render_titlebar(window, cx)))
-            .child(self.render_stage(cx))
+            .child(self.render_stage(window, cx))
             .when(bar, |d| d.child(self.render_controls(cx)))
             .when(self.info_open || self.menu.is_some(), |d| {
                 d.child(kit::dismiss_layer().on_any_mouse_down(cx.listener(|this, _, _, cx| {
@@ -233,6 +234,9 @@ impl Player {
         if self.seek_used != used {
             self.seek_used = used;
             self.seek_turned = Some(Instant::now());
+        }
+        if used {
+            self.look_ahead(window.scale_factor(), cx);
         }
         let width = window.viewport_size().width;
         self.narrow = width < theme::fs(660.);

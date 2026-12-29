@@ -12,13 +12,32 @@ use crate::memory::Memory;
 pub const SEEK_STEPS: [u32; 4] = [5, 10, 15, 30];
 const DEFAULT_SEEK: u32 = 5;
 
+/// What the welcome page offers to go on with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Offer {
+    /// The files that were left in the middle, each with the picture it was left at.
+    #[default]
+    Pictures,
+    /// Only their names.
+    Names,
+    Nothing,
+}
+
+impl Offer {
+    const ALL: [(Self, &str, &str); 3] =
+        [(Self::Pictures, "pictures", "Pictures"), (Self::Names, "names", "Names"), (Self::Nothing, "off", "Off")];
+}
+
 pub struct Playback {
     /// Seconds per seek.
     pub seek: u32,
     /// Long files go on where they were left.
     pub resume: bool,
-    /// The switch was just flipped: its knob slides.
-    moved: bool,
+    /// Pictures over the seek bar.
+    pub previews: bool,
+    pub offer: Offer,
+    /// The switch that was just flipped: its knob slides.
+    moved: Option<&'static str>,
 }
 
 /// The one all of Reel's windows use.
@@ -53,12 +72,15 @@ impl Playback {
                 .filter(|s| SEEK_STEPS.contains(s))
                 .unwrap_or(DEFAULT_SEEK),
             resume: value("resume") != Some("false"),
-            moved: false,
+            previews: value("previews") != Some("false"),
+            offer: Offer::ALL.iter().find(|(_, key, _)| value("welcome") == Some(*key)).map_or_else(Offer::default, |o| o.0),
+            moved: None,
         }
     }
 
     fn text(&self) -> String {
-        format!("seek = {}\nresume = {}\n", self.seek, self.resume)
+        let offer = Offer::ALL.iter().find(|(offer, ..)| *offer == self.offer).map_or("", |o| o.1);
+        format!("seek = {}\nresume = {}\npreviews = {}\nwelcome = {offer}\n", self.seek, self.resume, self.previews)
     }
 
     fn save(&self, cx: &mut Context<Self>) {
@@ -82,11 +104,24 @@ impl Playback {
 
     fn flip_resume(&mut self, cx: &mut Context<Self>) {
         self.resume = !self.resume;
-        self.moved = true;
+        self.moved = Some("resume");
         if !self.resume {
             // Off also means there is no list of what was watched.
             Memory::new().forget_places();
         }
+        self.save(cx);
+    }
+
+    fn set_offer(&mut self, offer: Offer, cx: &mut Context<Self>) {
+        if self.offer != offer {
+            self.offer = offer;
+            self.save(cx);
+        }
+    }
+
+    fn flip_previews(&mut self, cx: &mut Context<Self>) {
+        self.previews = !self.previews;
+        self.moved = Some("previews");
         self.save(cx);
     }
 }
@@ -99,6 +134,7 @@ fn file() -> Option<PathBuf> {
 impl Render for Playback {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let seek = self.seek;
+        let switch = |id, on| kit::toggle(id, on, self.moved == Some(id));
         kit::card()
             .child(panel::row(
                 "Seek step",
@@ -109,24 +145,40 @@ impl Render for Playback {
                 })),
             ))
             .child(panel::row(
+                "Previews",
+                Some("A small picture over the seek bar, of where the pointer is".into()),
+                switch("previews", self.previews).on_click(cx.listener(|this, _, _, cx| this.flip_previews(cx))),
+            ))
+            .child(panel::row(
                 "Resume long videos",
                 Some("Go on where you stopped, from 5 minutes up".into()),
-                kit::toggle("resume", self.resume, self.moved).on_click(cx.listener(|this, _, _, cx| this.flip_resume(cx))),
+                switch("resume", self.resume).on_click(cx.listener(|this, _, _, cx| this.flip_resume(cx))),
             ))
+            // Without the places there is nothing to list.
+            .when(self.resume, |d| {
+                d.child(panel::row(
+                    "Continue watching",
+                    Some("Those videos, on the page Reel starts with".into()),
+                    kit::segments().children(Offer::ALL.iter().map(|&(offer, key, label)| {
+                        kit::segment(key, label, offer == self.offer)
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_offer(offer, cx)))
+                    })),
+                ))
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Playback;
+    use super::{Offer, Playback};
 
     #[test]
     fn settings_come_back() {
         let first = Playback::parse("");
-        assert_eq!((first.seek, first.resume), (5, true));
-        let changed = Playback { seek: 30, resume: false, moved: true };
+        assert_eq!((first.seek, first.resume, first.previews, first.offer), (5, true, true, Offer::Pictures));
+        let changed = Playback { seek: 30, resume: false, previews: false, offer: Offer::Names, moved: None };
         let back = Playback::parse(&changed.text());
-        assert_eq!((back.seek, back.resume), (30, false));
+        assert_eq!((back.seek, back.resume, back.previews, back.offer), (30, false, false, Offer::Names));
         assert_eq!(Playback::parse("seek = 7").seek, 5, "not one of the steps");
         assert!(Playback::parse("seek = 10\n").resume, "a file from before there was a switch");
     }

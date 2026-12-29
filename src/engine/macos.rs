@@ -321,7 +321,10 @@ impl Backend {
         let (path, at) = (self.path.clone(), self.target());
         let (crop, turn) = (self.stored_crop(), (self.rotation + self.own_turn) % 360);
         let _ = std::thread::Builder::new().name("capture".into()).spawn(move || {
-            let frame = objc2::rc::autoreleasepool(|_| unsafe { frame_at(&path, at, crop, turn) });
+            let frame = objc2::rc::autoreleasepool(|_| unsafe {
+                // At its own size, and that very frame.
+                frame_at(&path, at, &|own| own, &|_| false, &|_| (crop, turn))
+            });
             if let Some(frame) = frame {
                 use_it(frame);
             }
@@ -611,20 +614,32 @@ fn turn_of(track: &AVAssetTrack) -> u16 {
     ((t.b.atan2(t.a).to_degrees() / 90.0).round() as i32).rem_euclid(4) as u16 * 90
 }
 
-/// Decodes the frame shown at a time, at the video's own size.
+/// Decodes the frame shown at a time, at the size `size` makes of the video's own.
+/// Frames come the way they are stored: `view` says which part of that is wanted and
+/// how far it is turned, given the turn the file asks for. One before the right one
+/// will do once `enough`, told how long it took so far, says so.
 #[allow(deprecated)]
-unsafe fn frame_at(path: &Path, at: f64, crop: Option<Region>, turn: u16) -> Option<Frame> {
+pub(super) unsafe fn frame_at(
+    path: &Path,
+    at: f64,
+    size: &dyn Fn((u32, u32)) -> (u32, u32),
+    enough: &dyn Fn(Duration) -> bool,
+    view: &dyn Fn(u16) -> (Option<Region>, u16),
+) -> Option<Frame> {
+    let began = Instant::now();
     unsafe {
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
         let asset = AVURLAsset::URLAssetWithURL_options(&url, None);
         let track = picture_track(&asset)?;
         let reader = AVAssetReader::assetReaderWithAsset_error(&asset).ok()?;
         // As it is shown, so with the shape of its pixels applied.
-        let size = track.naturalSize();
-        let dims = ((size.width.round() as u32).max(2), (size.height.round() as u32).max(2));
+        let natural = track.naturalSize();
+        let natural = ((natural.width.round() as u32).max(2), (natural.height.round() as u32).max(2));
+        let own_turn = turn_of(&track);
+        let turned = |(w, h)| if own_turn % 180 == 90 { (h, w) } else { (w, h) };
         let output = AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
             &track,
-            Some(&pixel_buffer_attributes(dims)),
+            Some(&pixel_buffer_attributes(turned(size(turned(natural))))),
         );
         output.setAlwaysCopiesSampleData(false);
         if !reader.canAddOutput(&output) {
@@ -647,8 +662,12 @@ unsafe fn frame_at(path: &Path, at: f64, crop: Option<Region>, turn: u16) -> Opt
                 break;
             }
             found = Some(image);
+            if enough(began.elapsed()) {
+                break;
+            }
         }
         reader.cancelReading();
+        let (crop, turn) = view(own_turn);
         read_frame(&*found?, crop, turn)
     }
 }

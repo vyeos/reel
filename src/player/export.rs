@@ -369,6 +369,7 @@ impl Player {
             self.memory.forget(&swap.original);
             self.let_go();
             self.engine.send(Command::Release);
+            self.previews.clear();
         }
         cx.spawn(async move |this, cx| {
             let (end, swap) = cx.background_executor().spawn(async move { (how(&Files, &swap), swap) }).await;

@@ -6,6 +6,7 @@ use gpui::{prelude::*, *};
 
 use super::controls::{EDGE, SEEK_GAP, knob};
 use super::measure;
+use super::welcome::fill_with;
 use crate::family::kit::{ISLAND_GAP, ISLAND_H, mono};
 use crate::family::look::round;
 use crate::player::{Drag, Player};
@@ -97,7 +98,7 @@ impl Player {
                 d.child(post(start, Drag::ClipStart)).child(post(end, Drag::ClipEnd))
             })
             .when_some(if held { Some(fraction) } else { hover }, |d, h| {
-                d.child(self.render_time_bubble(h, on_picture))
+                d.child(self.render_time_bubble(h, on_picture, cx))
             });
 
         div()
@@ -151,11 +152,15 @@ impl Player {
         .into_any_element()
     }
 
-    /// The time at `h` (0 to 1) of the bar, over it: centered there, but never out of
-    /// the window, and clear of the islands and of the clip's row.
-    fn render_time_bubble(&self, h: f32, on_picture: bool) -> Div {
+    /// The time at `h` (0 to 1) of the bar, over it, and what the video shows there:
+    /// centered on that place, but never out of the window, and clear of the islands
+    /// and of the clip's row.
+    fn render_time_bubble(&self, h: f32, on_picture: bool, cx: &App) -> Div {
+        const PAD: f32 = 5.;
         let (time, frames) = self.clock_parts(f64::from(h) * self.snap.duration);
-        let half = f32::from(mono_width(time.chars().count() + frames.chars().count(), 12.)) / 2. + 10.;
+        let picture = self.preview_size(cx);
+        let text = f32::from(mono_width(time.chars().count() + frames.chars().count(), 12.)) + 20.;
+        let half = picture.map_or(text, |size| text.max(f32::from(size.width) + PAD * 2. + 2.)) / 2.;
         let bar = self.seek_bounds.get();
         let width = f32::from(bar.size.width);
         let at = (h * width).min(width + 8. - half).max(half - 8.);
@@ -167,8 +172,27 @@ impl Player {
             // The row, the island around it, and the space under that.
             up += f32::from(row.size.height) + if theme::islands() { 20. } else { 8. };
         }
-        let around = div().absolute().bottom(px(up)).left(px(at - 60.)).w(px(120.));
-        around.flex().justify_center().child(bubble().child(time).child(faint(frames)))
+        let time = div().flex().child(time).child(faint(frames));
+        let said = match picture {
+            None => bubble().child(time),
+            Some(size) => {
+                // Its place is there before it is, so that nothing jumps.
+                let corners = r(round::ROW - 2.);
+                let still = div().w(size.width).h(size.height).rounded(corners).bg(theme::fill());
+                let still = still.children(self.preview(h).map(|image| fill_with(&image, corners)));
+                bubble()
+                    .flex_col()
+                    .items_center()
+                    .p(px(PAD))
+                    .gap(px(3.))
+                    .rounded(r(round::CARD))
+                    .shadow(theme::float_shadow())
+                    .child(still)
+                    .child(time)
+            }
+        };
+        let around = div().absolute().bottom(px(up)).left(px(at - half - 30.)).w(px(half * 2. + 60.));
+        around.flex().justify_center().child(said)
     }
 
     /// `seconds` as the clock has them, the frames fainter than the rest.

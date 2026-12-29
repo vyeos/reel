@@ -25,6 +25,14 @@ impl Default for Sound {
     }
 }
 
+/// A long file that was left in the middle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unfinished {
+    pub path: PathBuf,
+    pub seconds: f64,
+    pub duration: f64,
+}
+
 pub struct Memory {
     /// `None` when there is nowhere to keep anything.
     dir: Option<PathBuf>,
@@ -74,6 +82,13 @@ impl Memory {
         let text = self.read("places");
         let place = text.lines().filter_map(Place::parse).find(|p| Path::new(p.path) == path)?;
         worth_keeping(place.seconds, place.duration).then_some((place.seconds, place.duration))
+    }
+
+    /// The files that were left in the middle, the last one first.
+    pub fn unfinished(&self) -> Vec<Unfinished> {
+        let text = self.read("places");
+        let places = text.lines().filter_map(Place::parse).filter(|p| worth_keeping(p.seconds, p.duration));
+        places.map(|p| Unfinished { path: p.path.into(), seconds: p.seconds, duration: p.duration }).collect()
     }
 
     /// Notes where `path` is left, or forgets it when there is nothing to come
@@ -173,6 +188,8 @@ mod tests {
         memory.leave(film, 1234.5, 7200.0);
         memory.leave(Path::new("/films/b.mkv"), 60.0, 1000.0);
         assert_eq!(memory.place(film), Some((1234.5, 7200.0)));
+        let listed: Vec<_> = memory.unfinished().into_iter().map(|file| (file.path, file.seconds)).collect();
+        assert_eq!(listed, [(PathBuf::from("/films/b.mkv"), 60.0), (film.into(), 1234.5)], "the last one first");
         memory.leave(film, 7199.0, 7200.0);
         assert_eq!(memory.place(film), None, "watched to the end");
         assert_eq!(memory.place(Path::new("/films/b.mkv")), Some((60.0, 1000.0)));

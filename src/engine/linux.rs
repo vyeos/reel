@@ -27,8 +27,7 @@ use gstreamer_video::prelude::*;
 
 use super::subtitles::Subtitles;
 use super::{
-    Command, Frame, Msg, Shared, Snapshot, Status, UNSEEN_INTERVAL, copy_rotated, cropped_size, output_size,
-    publish_error,
+    Command, Frame, Msg, Shared, Snapshot, Status, UNSEEN_INTERVAL, copy_rotated, publish_error, whole_size,
 };
 use crate::crop::Region;
 
@@ -721,15 +720,7 @@ fn watch_input(pad: &gst::Pad, capsfilter: &gst::Element, view: &Arc<View>, shar
 fn fit(view: &View, capsfilter: &gst::Element, display: (u32, u32)) -> bool {
     let mut fit = view.fit.lock().unwrap();
     let rotation = view.rotation.load(Ordering::Relaxed);
-    // The size of the whole picture at which the part that is shown fits.
-    let part = cropped_size(display, fit.crop);
-    let shown = output_size(part, fit.viewport, rotation);
-    let scaled = |whole: u32, part: u32, shown: u32| match fit.crop {
-        None => shown,
-        Some(_) if shown >= part => whole,
-        Some(_) => (u64::from(whole) * u64::from(shown)).div_ceil(u64::from(part)) as u32,
-    };
-    let (w, h) = (scaled(display.0, part.0, shown.0), scaled(display.1, part.1, shown.1));
+    let (w, h) = whole_size(display, fit.crop, fit.viewport, rotation);
     // Frames come out as stored and are turned when they are copied out.
     let size = if view.own_turn.load(Ordering::Relaxed) % 180 == 90 { (h, w) } else { (w, h) };
     if size == fit.scaled_to {
@@ -742,7 +733,7 @@ fn fit(view: &View, capsfilter: &gst::Element, display: (u32, u32)) -> bool {
 }
 
 /// Display size of a picture, its pixel shape applied, once it is turned upright.
-fn upright_size(info: &gst_video::VideoInfo, turn: u16) -> Option<(u32, u32)> {
+pub(super) fn upright_size(info: &gst_video::VideoInfo, turn: u16) -> Option<(u32, u32)> {
     let (w, h) = (info.width(), info.height());
     let par = info.par();
     let shape = par.numer().max(1) as f64 / par.denom().max(1) as f64;
@@ -751,7 +742,7 @@ fn upright_size(info: &gst_video::VideoInfo, turn: u16) -> Option<(u32, u32)> {
 }
 
 /// The clockwise turn a file asks for in its tags. Mirrored pictures are only turned.
-fn orientation(tags: &gst::TagListRef) -> Option<u16> {
+pub(super) fn orientation(tags: &gst::TagListRef) -> Option<u16> {
     let value = tags.get::<gst::tags::ImageOrientation>()?;
     Some(value.get().rsplit('-').next().and_then(|n| n.parse::<u16>().ok()).unwrap_or(0) % 360)
 }
@@ -785,7 +776,7 @@ fn frame_at(path: &Path, at: f64, crop: Option<Region>, turn: u16) -> Option<Fra
     frame
 }
 
-fn bgra_caps(size: Option<(u32, u32)>) -> gst::Caps {
+pub(super) fn bgra_caps(size: Option<(u32, u32)>) -> gst::Caps {
     let mut caps = gst_video::VideoCapsBuilder::new()
         .format(gst_video::VideoFormat::Bgra)
         .pixel_aspect_ratio(gst::Fraction::new(1, 1));
@@ -795,7 +786,7 @@ fn bgra_caps(size: Option<(u32, u32)>) -> gst::Caps {
     caps.build()
 }
 
-fn frame_from_sample(sample: &gst::Sample, crop: Option<Region>, rotation: u16) -> Option<Frame> {
+pub(super) fn frame_from_sample(sample: &gst::Sample, crop: Option<Region>, rotation: u16) -> Option<Frame> {
     let info = gst_video::VideoInfo::from_caps(sample.caps()?).ok()?;
     let buffer = sample.buffer()?;
     let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer, &info).ok()?;

@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crop::Region;
-use engine::{Command, Engine, Frame, Snapshot, Status};
+use engine::{Command, Engine, Frame, Peek, Snapshot, Status, View};
 use media::sample::{self, AREAS, Dir, HEIGHT, Spec, WIDTH};
 
 fn main() {
@@ -48,6 +48,7 @@ fn main() {
         ("frames on the card: sideways videos", || on_the_card(turns_sideways_videos)),
         #[cfg(windows)]
         ("frames on the card: goes on without it", || on_the_card(survives_the_graphics_card)),
+        ("small pictures of other moments", peeks),
         ("lets go of the file", releases_the_file),
         ("rests while paused", rests_while_paused),
         ("makes no frames for a hidden window", stops_for_a_hidden_window),
@@ -303,6 +304,56 @@ fn seeks_to_the_frame() {
     player.until("the end", |s| s.ended);
     send(Command::Play);
     player.until("playing again", |s| !s.ended && !s.paused && s.position < 3.0);
+}
+
+/// Pictures for the seek bar, which come without the engine that plays.
+fn peeks() {
+    let dir = Dir::new("engine-peek");
+    let (film, sideways) = (dir.mp4("film.mp4", &sample::full()), dir.mp4("sideways.mp4", &Spec { rotation: 90, ..sample::full() }));
+    let peek = Peek::new();
+    let whole = View { room: (WIDTH as u32, HEIGHT as u32), ..View::default() };
+    let see = |path: &Path, seconds: f64, view: View| peek.ask(path, seconds, view).recv_timeout(Duration::from_secs(20));
+    let middle = |n: usize| (n as f64 + 0.5) / 30.0;
+    for wanted in [75, 10, 149, 0] {
+        let frame = see(&film, middle(wanted), whole).expect("a picture");
+        assert_eq!((frame.width as usize, frame.height as usize), (WIDTH, HEIGHT));
+        assert!(frame.data.chunks_exact(4).all(|p| p[3] == 255), "pictures are opaque");
+        let shown = number(&frame);
+        // A machine that is busy may stop at a frame before it, but not before the keyframe.
+        assert!((wanted / 30 * 30..=wanted).contains(&shown), "asked for frame {wanted}, got {shown}");
+    }
+    let colours = |f: &Frame| [(0.25, 0.4), (0.75, 0.4), (0.25, 0.8), (0.75, 0.8)].map(|(x, y)| area(f, x, y));
+    let small = see(&film, 2.0, View { room: (80, 80), ..View::default() }).expect("a small picture");
+    assert_eq!((small.width, small.height), (80, 48));
+    assert_eq!(colours(&small), [0, 1, 2, 3]);
+
+    // The right half, without the numbers: green above grey. Then turned.
+    let crop = Some(Region { left: 0.5, top: 0.25, right: 1.0, bottom: 1.0 });
+    let frame = see(&film, 2.0, View { crop, ..whole }).expect("a cropped picture");
+    assert_eq!((frame.width, frame.height), (160, 144));
+    assert_eq!([area(&frame, 0.1, 0.1), area(&frame, 0.9, 0.9)], [1, 3]);
+    let frame = see(&film, 2.0, View { crop, rotation: 90, ..whole }).expect("a turned picture");
+    assert_eq!((frame.width, frame.height), (144, 160));
+    assert_eq!([area(&frame, 0.9, 0.5), area(&frame, 0.1, 0.5)], [1, 3]);
+
+    let frame = see(&sideways, 2.0, View { room: (HEIGHT as u32, WIDTH as u32), ..View::default() }).expect("a sideways picture");
+    assert_eq!((frame.width as usize, frame.height as usize), (HEIGHT, WIDTH), "upright, as it plays");
+    // Turned clockwise, the picture's lower left corner (blue) is at the upper left.
+    assert_eq!([area(&frame, 0.2, 0.25), area(&frame, 0.6, 0.25)], [2, 0]);
+
+    assert!(see(&dir.0.join("missing.mp4"), 1.0, whole).is_err(), "no file, no picture");
+    // Of many questions, the last is answered.
+    let answers: Vec<_> = (0..40).map(|n| peek.ask(&film, f64::from(n) * 0.1, whole)).collect();
+    let last = answers.last().unwrap().recv_timeout(Duration::from_secs(20)).expect("the last answer");
+    assert!((90..=117).contains(&number(&last)), "got {}", number(&last));
+    assert!(answers.iter().filter(|answer| answer.try_recv().is_ok()).count() < 20, "most are skipped");
+    // Let go of, the file can be replaced.
+    peek.close();
+    let gone = Instant::now() + Duration::from_secs(5);
+    while std::fs::remove_file(&film).is_err() {
+        assert!(Instant::now() < gone, "the file is still held");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn starts_in_the_middle() {

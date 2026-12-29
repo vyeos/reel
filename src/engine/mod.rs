@@ -25,12 +25,14 @@ mod linux;
 mod macos;
 #[cfg(windows)]
 mod on_card;
+mod peek;
 mod subtitles;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(windows)]
 pub use on_card::CardFrame;
+pub use peek::{Peek, View};
 
 /// A decoded, display-ready frame in BGRA order (what GPUI's `RenderImage` expects).
 pub struct Frame {
@@ -391,6 +393,19 @@ fn cropped_size((w, h): (u32, u32), crop: Option<Region>) -> (u32, u32) {
         ),
         None => (w, h),
     }
+}
+
+/// The size to make the whole picture at (upright, `display` pixels) so that the part
+/// of it that is shown fits `room` once it is turned.
+fn whole_size(display: (u32, u32), crop: Option<Region>, room: (u32, u32), rotation: u16) -> (u32, u32) {
+    let part = cropped_size(display, crop);
+    let shown = output_size(part, room, rotation);
+    let scaled = |whole: u32, part: u32, shown: u32| match crop {
+        None => shown,
+        Some(_) if shown >= part => whole,
+        Some(_) => (u64::from(whole) * u64::from(shown)).div_ceil(u64::from(part)) as u32,
+    };
+    (scaled(display.0, part.0, shown.0), scaled(display.1, part.1, shown.1))
 }
 
 /// Copies a BGRA surface into a tightly packed buffer, rotating clockwise by

@@ -38,6 +38,16 @@ that and asking again. Say in a comment what such a line is for.
 Tracks and subtitles are read by Reel (`subtitles.rs`, `src/media`), on a thread
 of their own, so they are the same everywhere.
 
+### Small pictures of other moments
+
+`engine/peek` opens a file a second time, without sound, for the previews over the
+seek bar and the pictures under Continue watching. It has a thread of its own and
+answers only the newest question: a pointer that runs along the bar asks for many
+and wants the last. It decodes in software and at the small size, so that it takes
+nothing from the video that plays, and settles for the nearest picture it has when
+the exact one takes longer than 120 ms. The file is closed 5 s after the last
+question. A file that is only in the cloud isn't opened for it.
+
 ## Frames to the screen
 
 1. The engine wakes the UI thread through a channel that holds one message.
@@ -84,7 +94,7 @@ turned one, so that turning, playing and clips agree on it.
 | | |
 | --- | --- |
 | `main.rs` | start, one running copy, windows |
-| `player.rs`, `player/export.rs` | what is open and what it is doing: every key and click ends here. Export has clips, trims and questions |
+| `player.rs`, `player/` | what is open and what it is doing: every key and click ends here. `export.rs` has clips, trims and questions, `previews.rs` the small pictures |
 | `ui/` | drawing only, a file for each part of the window |
 | `engine/`, `media/`, `clip/` | see above |
 | `crop.rs`, `times.rs`, `folder.rs` | crop geometry, times as text, the files beside the open one |
@@ -122,6 +132,8 @@ What keeps it there, and has to stay true:
   or two elsewhere. Memory doesn't grow while playing.
 - While a video plays, nothing in the window is animated, and only the clock and
   the seek bar change.
+- At most 40 small pictures of the open file are kept (about 10 MB), and none
+  before the pointer is on the seek bar.
 - A frame isn't read back from the graphics card, unless someone saves or copies it.
 
 ## Tests

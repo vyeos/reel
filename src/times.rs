@@ -46,10 +46,27 @@ pub fn format_time(seconds: f64, reference: f64) -> String {
     }
 }
 
+/// How much is left, in words: "1 h 12 min left", "42 min left".
+pub fn format_left(seconds: f64) -> String {
+    let minutes = (seconds.max(0.0) / 60.0).round() as u64;
+    match (minutes / 60, minutes % 60) {
+        (0, 0) => "Under a minute left".into(),
+        (0, m) => format!("{m} min left"),
+        (h, 0) => format!("{h} h left"),
+        (h, m) => format!("{h} h {m} min left"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui exports its own `test` attribute, which would shadow the std one.
-    use super::{at_most, format_exact, format_precise};
+    use super::{at_most, format_exact, format_left, format_precise};
+
+    #[test]
+    fn what_is_left() {
+        let said = [20.0, 45.0, 2520.0, 3599.0, 4320.0].map(format_left);
+        assert_eq!(said, ["Under a minute left", "1 min left", "42 min left", "1 h left", "1 h 12 min left"]);
+    }
 
     #[test]
     fn times_to_the_frame() {
