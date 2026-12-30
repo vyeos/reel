@@ -1,0 +1,37 @@
+# Says where a Windows build runs: on the owner's laptop while it is on and has a runner free, else on GitHub's machine.
+# Called by ci.yml and release.yml.
+#
+# RUNNERS_TOKEN may only read this repository's administration settings, which is where the runners are listed. Without
+# it, or when anything goes wrong here, GitHub's machine builds. The choice is made once: if the laptop goes away after
+# it, start the run again.
+
+name: Machine
+
+on:
+  workflow_call:
+    secrets:
+      RUNNERS_TOKEN:
+        required: false
+    outputs:
+      windows:
+        value: ${{ jobs.pick.outputs.windows }}
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      windows: ${{ steps.free.outputs.windows }}
+    steps:
+      - id: free
+        env:
+          GH_TOKEN: ${{ secrets.RUNNERS_TOKEN }}
+        run: |
+          windows=windows-latest
+          if [ -n "$GH_TOKEN" ] && free=$(gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
+              --jq '[.runners[] | select(.status == "online" and (.busy | not) and any(.labels[]; .name == "laptop"))] | length'); then
+            echo "laptop runners free: $free"
+            if [ "$free" -gt 0 ]; then windows=laptop; fi
+          fi
+          echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"

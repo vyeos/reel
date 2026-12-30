@@ -14,12 +14,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Not for pull requests from forks: whoever sends one decides what it runs, so they always go to GitHub's machine.
+  machine:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/machine.yml
+    permissions: {}
+    secrets:
+      RUNNERS_TOKEN: ${{ secrets.RUNNERS_TOKEN }}
+
+  # Windows on the owner's laptop when it is free (see machine.yml).
   build:
+    needs: machine
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-22.04, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'windows-latest' && needs.machine.outputs.windows || matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,14 +67,16 @@ jobs:
 
       # Windows Server comes without Media Foundation, which every other edition has.
       - name: Install Media Foundation
-        if: runner.os == 'Windows' && steps.playback.outputs.run == 'true'
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && steps.playback.outputs.run == 'true'
         run: |
           if ((Get-WindowsFeature Server-Media-Foundation).InstallState -ne 'Installed') {
             Install-WindowsFeature Server-Media-Foundation
           }
 
       - uses: dtolnay/rust-toolchain@stable
+      # The laptop keeps its build folder.
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
 
       - name: Build
         run: cargo build --locked
@@ -70,7 +84,49 @@ jobs:
       - name: Test
         run: cargo test --locked --bins -- ${{ steps.playback.outputs.run == 'false' && '--skip clip::' || '' }}
 
-      # Plays files with the system's own engine.
+      # Plays files with the system's own engine. For the laptop, the job below does it.
       - name: Test the engine
-        if: (success() || failure()) && steps.playback.outputs.run == 'true'
+        if: (success() || failure()) && runner.environment == 'github-hosted' && steps.playback.outputs.run == 'true'
+        run: cargo test --locked --test engine
+
+  # The engine on Windows, when the laptop does the rest: some of these checks fail on its graphics cards, also when it has
+  # nothing else to do (turning the crop off, seeking while the sound changes, freeing memory). Once they pass there, this
+  # job can go.
+  engine:
+    needs: machine
+    if: ${{ !cancelled() && needs.machine.outputs.windows == 'laptop' }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      # As above.
+      - name: Look for playback changes
+        id: playback
+        shell: bash
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            git diff --quiet HEAD^1 HEAD -- src/engine src/media src/clip src/crop.rs \
+              tests patches Cargo.toml Cargo.lock .github/workflows/ci.yml; then
+            run=false
+          fi
+          echo "run=$run" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Install Media Foundation
+        if: steps.playback.outputs.run == 'true'
+        run: |
+          if ((Get-WindowsFeature Server-Media-Foundation).InstallState -ne 'Installed') {
+            Install-WindowsFeature Server-Media-Foundation
+          }
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.playback.outputs.run == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.playback.outputs.run == 'true'
+
+      - name: Test the engine
+        if: steps.playback.outputs.run == 'true'
         run: cargo test --locked --test engine
