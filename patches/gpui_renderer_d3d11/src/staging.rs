@@ -157,15 +157,21 @@ fn create_block(device: &ID3D11Device, format: DXGI_FORMAT) -> Result<ID3D11Text
     block.context("no staging texture")
 }
 
-/// Gives back the memory that sending and freeing pictures left behind, for when
-/// nothing has been drawn for a while. Returns whether to call it again in a
-/// tenth of a second: the graphics card has to be done with it first. Takes
-/// about a millisecond. Call it on the thread that draws.
+/// Gives back the memory that sending and freeing pictures left behind, and shared
+/// textures whose maker let go of them, for when nothing has been drawn for a while.
+/// Returns whether to call it again in a tenth of a second: the graphics card has
+/// to be done with it first. Takes about a millisecond. Call it on the thread that
+/// draws.
 pub fn release_upload_memory() -> bool {
+    let shared = crate::shared_texture::tidy();
     let staging = STAGING.with_borrow_mut(|staging| std::mem::take(&mut **staging));
     if let Some(context) = staging.first().map(|s| s.context.clone()) {
         drop(staging);
         // What was let go of is only freed with the next commands sent.
+        unsafe { context.Flush() };
+        return true;
+    }
+    if let Some(context) = shared {
         unsafe { context.Flush() };
         return true;
     }

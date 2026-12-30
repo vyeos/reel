@@ -12,6 +12,8 @@
 //! itself ([`subtitles`]), so they are the same everywhere; the UI draws them.
 
 use std::path::PathBuf;
+#[cfg(windows)]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -170,6 +172,9 @@ pub struct Shared {
     /// The same for a frame that stayed on the graphics card.
     #[cfg(windows)]
     card_frame: Mutex<Option<CardFrame>>,
+    /// Textures of such frames were let go of: see [`Shared::take_freed`].
+    #[cfg(windows)]
+    freed: AtomicBool,
     /// Frames handed over since the window was last drawn; see [`Shared::unseen`].
     undrawn: AtomicU32,
 }
@@ -184,6 +189,8 @@ impl Shared {
             frame: Mutex::new(None),
             #[cfg(windows)]
             card_frame: Mutex::new(None),
+            #[cfg(windows)]
+            freed: AtomicBool::new(false),
             undrawn: AtomicU32::new(NEVER_DRAWN),
         })
     }
@@ -201,6 +208,15 @@ impl Shared {
         *self.card_frame.lock().unwrap() = Some(frame);
         self.frame.lock().unwrap().take();
         self.count_frame();
+    }
+
+    /// Whether the engine has let go of textures since this was asked last. Their
+    /// memory is only free once the window has closed them too, which it otherwise
+    /// does when it draws.
+    #[cfg(windows)]
+    #[allow(dead_code)] // The tests and examples use only some of it.
+    pub fn take_freed(&self) -> bool {
+        self.freed.swap(false, Ordering::Relaxed)
     }
 
     /// The window was drawn.
@@ -253,8 +269,9 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts the engine. `wake` is signalled whenever there is a new frame or
-    /// state change for the UI to pick up.
+    /// Starts the engine (on Windows, its thread: the rest waits for the first file).
+    /// `wake` is signalled whenever there is a new frame or state change for the UI to
+    /// pick up.
     pub fn spawn(wake: flume::Sender<()>) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Shared::new();

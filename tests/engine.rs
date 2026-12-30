@@ -48,6 +48,10 @@ fn main() {
         ("frames on the card: sideways videos", || on_the_card(turns_sideways_videos)),
         #[cfg(windows)]
         ("frames on the card: goes on without it", || on_the_card(survives_the_graphics_card)),
+        #[cfg(windows)]
+        ("gives memory back while nothing moves", gives_memory_back),
+        #[cfg(windows)]
+        ("frames on the card: gives memory back", || on_the_card(gives_memory_back)),
         ("small pictures of other moments", peeks),
         ("lets go of the file", releases_the_file),
         ("rests while paused", rests_while_paused),
@@ -594,6 +598,65 @@ fn rests_while_paused() {
     player.watch(1.5);
     let (frames, wakes) = player.watch(2.0);
     assert!(frames == 0 && wakes <= 1, "{frames} frames and {wakes} wake-ups in 2 s of nothing");
+}
+
+/// After ten seconds of nothing the engine lets go of what it draws with. The frame on
+/// screen stays, and everything works at once afterwards.
+#[cfg(windows)]
+fn gives_memory_back() {
+    let dir = Dir::new("engine-memory");
+    let player = Player::new();
+    let send = |command| player.engine.send(command);
+    let middle = |n: usize| (n as f64 + 0.5) / 30.0;
+    player.open_paused(&dir.mp4("film.mp4", &sample::full()));
+    // What the window has of a frame on the card: the texture, which isn't used again
+    // until that is dropped. `None` for one in memory.
+    let hold = |wanted: usize| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            player.turn();
+            if let Some(frame) = player.engine.take_card_frame()
+                && number(&frame.read().expect("the frame can be read")) == wanted
+            {
+                return Some(frame);
+            }
+            if player.engine.take_frame().is_some_and(|frame| number(&frame) == wanted) {
+                return None;
+            }
+            assert!(Instant::now() < deadline, "never saw frame {wanted}");
+        }
+    };
+    send(Command::Seek { to: middle(40), fast: false });
+    let before = hold(40);
+    send(Command::FrameStep);
+    let shown = hold(41);
+    drop(before);
+    player.engine.shared.take_freed();
+    player.wait(11.5);
+    if let Some(shown) = &shown {
+        assert!(player.engine.shared.take_freed(), "the texture of the frame before was let go of");
+        assert_eq!(number(&shown.read().expect("it is still there")), 41);
+    }
+    let quick = |what: &str, act: &dyn Fn()| {
+        let began = Instant::now();
+        act();
+        println!("     {what} after a rest: {:.0} ms", began.elapsed().as_secs_f64() * 1000.0);
+        assert!(began.elapsed() < Duration::from_secs(3), "{what} took too long");
+    };
+    quick("a step", &|| {
+        send(Command::FrameStep);
+        player.shows(42);
+    });
+    quick("a seek", &|| {
+        send(Command::Seek { to: middle(100), fast: false });
+        player.shows(100);
+    });
+    quick("another size", &|| {
+        send(Command::SetViewport(WIDTH as u32 / 2, HEIGHT as u32 / 2));
+        player.frame("a smaller frame", |f| f.width as usize == WIDTH / 2);
+    });
+    send(Command::Play);
+    player.until("under way", |s| !s.paused && s.position > middle(110));
 }
 
 fn stops_for_a_hidden_window() {

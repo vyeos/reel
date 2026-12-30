@@ -1,10 +1,11 @@
-//! Frames that stay on the graphics card (Windows): the engine copies each into a
+//! Frames that stay on the graphics card (Windows): the engine draws each into a
 //! texture that other Direct3D devices can open, and the window draws it from there.
 //! Reading every frame back and sending it to the card again took most of the
 //! processor time of playing.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::S_OK;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -15,8 +16,12 @@ use windows::core::Interface;
 use super::{Frame, copy_rotated};
 
 /// As many frames as there are at once: one on screen, one about to be, one waiting to
-/// be picked up, one being made, and two for when the window is late.
-const MOST: usize = 6;
+/// be picked up, and one being made. A window that is late needs no more: a new frame
+/// takes the place of the one that waits.
+const MOST: usize = 4;
+/// How long a texture is kept without being needed: mostly the window is quick, and
+/// fewer do.
+const SPARE_FOR: Duration = Duration::from_secs(10);
 /// How long the window may still be busy drawing from a texture it let go of.
 const PATIENCE_MS: u32 = 100;
 
@@ -101,46 +106,78 @@ impl CardTexture {
     }
 
     /// Does something with the texture while no other device does.
-    fn locked(&self, work: impl FnOnce()) -> windows::core::Result<()> {
+    fn locked<T>(&self, work: impl FnOnce() -> T) -> windows::core::Result<T> {
         unsafe {
             // A timeout is a success to `AcquireSync`, so its own answer is needed.
             let hr = (Interface::vtable(&self.mutex).AcquireSync)(Interface::as_raw(&self.mutex), 0, PATIENCE_MS);
             if hr != S_OK {
                 return Err(windows::core::Error::new(hr, "the texture is still in use"));
             }
-            work();
-            self.mutex.ReleaseSync(0)
+            let done = work();
+            self.mutex.ReleaseSync(0)?;
+            Ok(done)
         }
     }
 }
 
 /// The textures frames are left in, used over and over.
 #[derive(Default)]
-pub(super) struct CardTextures(Vec<Arc<CardTexture>>);
+pub(super) struct CardTextures(Vec<Left>);
+
+struct Left {
+    texture: Arc<CardTexture>,
+    /// When a frame was last left in it.
+    at: Instant,
+}
+
+impl Left {
+    /// Nobody holds on to the frame in it.
+    fn is_free(&self) -> bool {
+        Arc::strong_count(&self.texture) == 1
+    }
+}
 
 impl CardTextures {
-    /// Leaves a copy of `picture` for the window. `None` when it still holds on to all
-    /// the textures there may be.
+    /// Leaves a frame for the window, which `draw` puts into the texture it is given.
+    /// The frame is `None` when the window still holds on to all the textures there
+    /// may be; the whole is when `draw` had nothing to put there.
     pub(super) fn leave(
         &mut self,
         context: &ID3D11DeviceContext,
-        picture: &ID3D11Texture2D,
         (width, height): (u32, u32),
         rotation: u16,
-    ) -> windows::core::Result<Option<CardFrame>> {
-        self.0.retain(|t| (t.width, t.height) == (width, height));
-        let free = self.0.iter().find(|t| Arc::strong_count(t) == 1).cloned();
-        let texture = match free {
-            Some(texture) => texture,
+        draw: impl FnOnce(&ID3D11Texture2D) -> Option<()>,
+    ) -> Option<windows::core::Result<Option<CardFrame>>> {
+        let now = Instant::now();
+        self.0.retain(|t| (t.texture.width, t.texture.height) == (width, height));
+        // The first that is free, so that the last ones are left alone when fewer do.
+        let at = match self.0.iter().position(Left::is_free) {
+            Some(at) => at,
             None if self.0.len() < MOST => {
-                let texture = Arc::new(CardTexture::new(context, width, height)?);
-                self.0.push(texture.clone());
-                texture
+                let texture = match CardTexture::new(context, width, height) {
+                    Ok(texture) => Arc::new(texture),
+                    Err(err) => return Some(Err(err)),
+                };
+                self.0.push(Left { texture, at: now });
+                self.0.len() - 1
             }
-            None => return Ok(None),
+            None => return Some(Ok(None)),
         };
-        texture.locked(|| unsafe { context.CopyResource(&texture.texture, picture) })?;
-        Ok(Some(CardFrame { texture, rotation }))
+        self.0[at].at = now;
+        let texture = self.0[at].texture.clone();
+        self.free_spares(now, SPARE_FOR);
+        match texture.locked(|| draw(&texture.texture)) {
+            Ok(drawn) => drawn.map(|()| Ok(Some(CardFrame { texture, rotation }))),
+            Err(err) => Some(Err(err)),
+        }
+    }
+
+    /// Lets go of the textures that no frame was left in for `unused`. The ones the
+    /// window holds on to stay. Returns whether there were any.
+    pub(super) fn free_spares(&mut self, now: Instant, unused: Duration) -> bool {
+        let before = self.0.len();
+        self.0.retain(|t| !t.is_free() || now.saturating_duration_since(t.at) < unused);
+        self.0.len() < before
     }
 
     pub(super) fn clear(&mut self) {
@@ -163,7 +200,7 @@ fn description(width: u32, height: u32) -> D3D11_TEXTURE2D_DESC {
     }
 }
 
-/// What the engine draws a frame into.
+/// What the engine draws a frame into that is read back.
 pub(super) fn create_target(device: &ID3D11Device, width: u32, height: u32) -> windows::core::Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC { BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32, ..description(width, height) };
     let mut texture = None;
@@ -197,5 +234,58 @@ pub(super) unsafe fn read_back(
         let frame = copy_rotated(src, pitch, width, height, rotation);
         context.Unmap(staging, 0);
         Some(frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::windows::software_graphics;
+
+    /// Fills a texture with a color, as the engine draws a frame into it.
+    fn fill(context: &ID3D11DeviceContext, texture: &ID3D11Texture2D, red: f32) -> Option<()> {
+        unsafe {
+            let mut view = None;
+            context.GetDevice().ok()?.CreateRenderTargetView(texture, None, Some(&mut view)).ok()?;
+            context.ClearRenderTargetView(view.as_ref()?, &[red, 0., 0., 1.]);
+        }
+        Some(())
+    }
+
+    #[test]
+    fn textures_are_used_again_and_spares_let_go_of() {
+        // Windows' own software card: every computer has it.
+        let Some((_device, context)) = software_graphics() else { return };
+        let mut textures = CardTextures::default();
+        let leave = |textures: &mut CardTextures, size| {
+            textures.leave(&context, size, 0, |texture| fill(&context, texture, 1.)).expect("drawn").expect("a texture")
+        };
+        let mut held: Vec<_> = (0..MOST).map(|_| leave(&mut textures, (8, 4)).expect("a frame")).collect();
+        assert_eq!(held[0].read().unwrap().data[..4], [0, 0, 255, 255], "what was drawn is in it");
+        assert!(leave(&mut textures, (8, 4)).is_none(), "none is free, and no more are made");
+
+        // One that is let go of is the next.
+        let id = held.remove(1).id();
+        assert_eq!(leave(&mut textures, (8, 4)).expect("a frame").id(), id);
+
+        // Only what is on screen stays once nothing moves.
+        let shown = held.remove(0);
+        held.clear();
+        let now = Instant::now();
+        assert!(!textures.free_spares(now, SPARE_FOR), "they may be needed soon");
+        assert!(textures.free_spares(now + SPARE_FOR, SPARE_FOR));
+        assert_eq!(textures.0.len(), 1);
+        assert!(!textures.free_spares(now + SPARE_FOR, SPARE_FOR));
+        assert_eq!(shown.read().unwrap().data[..4], [0, 0, 255, 255], "the frame on screen is as it was");
+        assert_ne!(leave(&mut textures, (8, 4)).expect("a frame").id(), shown.id());
+
+        // Another size: the old ones go, but not from under the window.
+        assert_eq!(leave(&mut textures, (4, 4)).expect("a frame").size(), (4, 4));
+        assert!(textures.0.iter().all(|t| t.texture.width == 4));
+        assert!(shown.read().is_some());
+
+        // Nothing to draw is no fault of the texture's.
+        assert!(textures.leave(&context, (4, 4), 0, |_| None).is_none());
+        assert!(leave(&mut textures, (4, 4)).is_some());
     }
 }

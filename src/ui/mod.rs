@@ -176,6 +176,7 @@ impl Render for Player {
             })
             .when(self.settings_open, |d| d.child(self.settings.clone()))
             .when_some(self.render_ask(cx), |d, dialog| d.child(dialog))
+            .children(self.hold_previews())
     }
 }
 
@@ -205,26 +206,31 @@ impl Player {
         }
     }
 
+    /// Once nothing was drawn for a second, so nothing plays: what frames were sent to
+    /// the graphics card through can go, and so can the engine's old textures (see
+    /// patches/README.md).
+    #[cfg(windows)]
+    pub(crate) fn tidy_up(&mut self, cx: &mut Context<Self>) {
+        self._still = Some(cx.spawn(async move |_, cx| {
+            let mut wait = 1000;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
+                if !gpui_renderer_d3d11::release_upload_memory() {
+                    break;
+                }
+                wait = 100;
+            }
+        }));
+    }
+
     /// Per-frame bookkeeping before drawing: whether the controls are up, and
     /// keeping the window title in step.
     fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Nothing drawn for a second, so nothing playing: what frames are sent to
-        // the graphics card through can go (see patches/README.md).
         #[cfg(windows)]
         {
-            self._still = Some(cx.spawn(async move |_, cx| {
-                let mut wait = 1000;
-                loop {
-                    cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
-                    if !gpui_renderer_d3d11::release_upload_memory() {
-                        break;
-                    }
-                    wait = 100;
-                }
-            }));
+            self.tidy_up(cx);
+            self.check_card(window, cx);
         }
-        #[cfg(windows)]
-        self.check_card(window, cx);
         self.image_painted = self.image.is_some();
         self.engine.painted();
 
@@ -237,6 +243,8 @@ impl Player {
         }
         if used {
             self.look_ahead(window.scale_factor(), cx);
+        } else {
+            self.look_away(cx);
         }
         let width = window.viewport_size().width;
         self.narrow = width < theme::fs(660.);

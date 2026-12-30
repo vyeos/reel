@@ -6,7 +6,6 @@ use gpui::{prelude::*, *};
 
 use super::controls::{EDGE, SEEK_GAP, knob};
 use super::measure;
-use super::welcome::fill_with;
 use crate::family::kit::{ISLAND_GAP, ISLAND_H, mono};
 use crate::family::look::round;
 use crate::player::{Drag, Player};
@@ -179,7 +178,12 @@ impl Player {
                 // Its place is there before it is, so that nothing jumps.
                 let corners = r(round::ROW - 2.);
                 let still = div().w(size.width).h(size.height).rounded(corners).bg(theme::fill());
-                let still = still.children(self.preview(h).map(|image| fill_with(&image, corners)));
+                let still = still.children(self.preview(h).map(|picture| {
+                    let paint = move |bounds, _, window: &mut Window, _: &mut App| {
+                        picture.paint(bounds, Corners::all(corners), window);
+                    };
+                    canvas(|_, _, _| {}, paint).size_full()
+                }));
                 bubble()
                     .flex_col()
                     .items_center()

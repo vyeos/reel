@@ -10,7 +10,8 @@
 //! - [`clip`]: saving a range of the file as a new clip, or trimming it;
 //!   [`replace`]: putting the trimmed file in the original's place
 //! - [`crop`]: crop geometry; [`frame`]: saving a frame as a picture; [`times`]: times as text
-//! - [`shown`]: the frame on screen, in memory or on the graphics card
+//! - [`shown`]: the frame on screen, in memory or on the graphics card;
+//!   [`gpu_image`]: small pictures that are only on the graphics card
 //! - [`clipboard`]: copying a frame; [`awake`]: keeping the screen on while a video plays
 //! - [`theme`]: the shared look, and Reel's own colors and sizes
 //! - [`prefs`]: Reel's own settings, a page of the Settings window
@@ -32,6 +33,7 @@ mod engine;
 mod family;
 mod folder;
 mod frame;
+mod gpu_image;
 mod keys;
 mod media;
 mod memory;

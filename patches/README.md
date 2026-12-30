@@ -18,7 +18,9 @@
     160 ms for it.
   - It draws textures of another Direct3D device (`src/shared_texture.rs`,
     `draw_surfaces` in `directx_renderer.rs`, `shared_sprite` in `shaders.hlsl`
-    and `build.rs`), for the patch below.
+    and `build.rs`), for the patch below. `release_upload_memory` closes those
+    the other device let go of, too, so that a paused or hidden window doesn't
+    keep them.
 
   The copy is the same as in Leaf and Still, but for the shared textures.
 - `gpui` 0.3.0, so that a window can be given such a texture:

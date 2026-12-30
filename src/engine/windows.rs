@@ -9,9 +9,13 @@
 //! paused it sleeps on the command channel, so an idle player costs no CPU; and
 //! with no picture to show (sound only, a hidden window) it only looks in a few
 //! times a second.
+//!
+//! Memory: nothing is set up before the first file, and after a while without
+//! anything to draw what only drawing needs is let go of ([`Backend::rest`]).
 
-use std::cell::{Cell, OnceCell};
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -22,7 +26,7 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIOutput};
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIDevice3, IDXGIOutput};
 use windows::Win32::Media::Audio::waveOutGetNumDevs;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
@@ -55,6 +59,8 @@ const LATE_PICTURE: Duration = Duration::from_millis(120);
 const ENOUGH: u32 = 6;
 /// Exact seeks that take longer than this show the keyframe before first.
 const SLOW_SEEK: Duration = Duration::from_millis(150);
+/// How long nothing is drawn before the memory for it is given back.
+const REST_AFTER: Duration = Duration::from_secs(10);
 
 /// Receives Media Engine events on MF worker threads and forwards them to the engine thread.
 #[implement(IMFMediaEngineNotify)]
@@ -72,7 +78,50 @@ impl IMFMediaEngineNotify_Impl for Notify_Impl {
     }
 }
 
+/// Waits for the first file and returns what there is to do then: how things were set
+/// meanwhile, and that file. `None` when there won't be one.
+///
+/// Media Foundation and its graphics device take some 20 MB, which a window with
+/// nothing open can do without.
+fn wait_for_file(rx: &Receiver<Msg>) -> Option<Vec<Command>> {
+    let mut commands = Vec::new();
+    loop {
+        match rx.recv().ok()? {
+            Msg::Quit => return None,
+            Msg::Cmd(cmd) => {
+                if keep_for_start(&mut commands, cmd) {
+                    return Some(commands);
+                }
+            }
+            Msg::Event { .. } | Msg::Nudge => {}
+        }
+    }
+}
+
+/// Notes a command that came before there is an engine. Returns whether it needs one now.
+fn keep_for_start(commands: &mut Vec<Command>, cmd: Command) -> bool {
+    let starts = matches!(cmd, Command::Open(_) | Command::OpenAt(..) | Command::Release);
+    let sets = matches!(
+        cmd,
+        Command::SetRate(_)
+            | Command::SetVolume(_)
+            | Command::SetMuted(_)
+            | Command::SetRotation(_)
+            | Command::SetViewport(..)
+            | Command::SetCrop(_)
+            | Command::LeaveOnCard(_)
+    );
+    // The rest is about a file, and there is none.
+    if starts || sets {
+        // Only the last of each kind counts.
+        commands.retain(|there| std::mem::discriminant(there) != std::mem::discriminant(&cmd));
+        commands.push(cmd);
+    }
+    starts
+}
+
 pub(super) fn run(rx: Receiver<Msg>, tx: Sender<Msg>, shared: Arc<Shared>, wake: flume::Sender<()>) {
+    let Some(first) = wait_for_file(&rx) else { return };
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         if let Err(err) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
@@ -84,6 +133,7 @@ pub(super) fn run(rx: Receiver<Msg>, tx: Sender<Msg>, shared: Arc<Shared>, wake:
 
     match Backend::new(tx, shared.clone(), wake.clone()) {
         Ok(mut backend) => {
+            first.into_iter().for_each(|cmd| backend.handle_command(cmd));
             backend.event_loop(&rx);
             backend.shutdown();
         }
@@ -107,12 +157,33 @@ fn drain_until_quit(rx: &Receiver<Msg>) {
     }
 }
 
+/// Notices when nothing has been drawn for [`REST_AFTER`], once each time.
+#[derive(Default)]
+struct Rest {
+    since: Option<Instant>,
+    done: bool,
+}
+
+impl Rest {
+    fn is_due(&mut self, quiet: bool, now: Instant) -> bool {
+        if !quiet {
+            *self = Self::default();
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        !self.done && now.saturating_duration_since(since) >= REST_AFTER && {
+            self.done = true;
+            true
+        }
+    }
+}
+
+/// What a frame is drawn into that is read back.
 struct Targets {
     width: u32,
     height: u32,
     render_target: ID3D11Texture2D,
-    /// Made for the first frame that is read back.
-    staging: OnceCell<ID3D11Texture2D>,
+    staging: ID3D11Texture2D,
 }
 
 /// `number` comes with everything the engine says, to tell it from one before.
@@ -191,6 +262,12 @@ fn create_device(hardware: bool) -> windows::core::Result<(ID3D11Device, ID3D11D
     Err(result.err().unwrap_or_else(windows::core::Error::from_thread))
 }
 
+/// Windows' own software card, for tests.
+#[cfg(test)]
+pub(super) fn software_graphics() -> Option<(ID3D11Device, ID3D11DeviceContext)> {
+    create_device(false).ok().map(|(device, context, _)| (device, context))
+}
+
 /// Where a file goes on after the graphics card failed at it (see [`Backend::fall_back`]).
 struct Resume {
     at: f64,
@@ -216,10 +293,14 @@ struct Backend {
     let_down: u32,
     /// The open file is one the graphics card failed at.
     fell_back: bool,
+    /// For frames that are read back.
     targets: Option<Targets>,
     /// Frames stay on the graphics card, for a window that can draw them from there.
     on_card: bool,
     textures: CardTextures,
+    /// How many frames in a row couldn't be drawn into those.
+    refused: u32,
+    rest: Rest,
 
     loaded: bool,
     snapshot: Snapshot,
@@ -317,6 +398,8 @@ impl Backend {
                 targets: None,
                 on_card: false,
                 textures: CardTextures::default(),
+                refused: 0,
+                rest: Rest::default(),
                 loaded: false,
                 snapshot: Snapshot::default(),
                 rotation: 0,
@@ -396,6 +479,31 @@ impl Backend {
                 }
             }
             self.tick();
+            let watched = self.playing() && self.snapshot.has_video && !self.shared.unseen();
+            let now = Instant::now();
+            if self.rest.is_due(!watched && now >= self.busy_until, now) {
+                self.rest();
+            }
+        }
+    }
+
+    /// Gives back the memory that only drawing frames takes: paused, ended, or with the
+    /// window hidden. The frame on screen is the window's and stays. All of it is there
+    /// again with the next frame.
+    fn rest(&mut self) {
+        self.targets = None;
+        let spares = self.textures.free_spares(Instant::now(), Duration::ZERO);
+        unsafe {
+            // What was let go of is only freed with the next commands sent.
+            self.graphics.context.Flush();
+            if let Ok(device) = self.graphics.device.cast::<IDXGIDevice3>() {
+                device.Trim();
+            }
+        }
+        if spares {
+            // The window has them open too.
+            self.shared.freed.store(true, Ordering::Relaxed);
+            let _ = self.wake.try_send(());
         }
     }
 
@@ -1089,14 +1197,19 @@ impl Backend {
 
     fn make_targets(&self, width: u32, height: u32) -> windows::core::Result<Targets> {
         let render_target = on_card::create_target(&self.graphics.device, width, height)?;
-        Ok(Targets { width, height, render_target, staging: OnceCell::new() })
+        let staging = on_card::create_staging(&self.graphics.device, width, height)?;
+        Ok(Targets { width, height, render_target, staging })
     }
 
     /// Hands the current frame to the window. False when there is none to be had now.
     fn show_frame(&mut self) -> bool {
-        if self.on_card && self.graphics.hardware {
+        /// Frames that a texture of the window's refuses before it is left at that.
+        const REFUSED: u32 = 3;
+        let on_card = self.on_card && self.graphics.hardware;
+        if on_card {
             match self.leave_frame() {
                 Some(Ok(Some(frame))) => {
+                    (self.refused, self.targets) = (0, None);
                     self.shared.put_card(frame);
                     return true;
                 }
@@ -1106,25 +1219,34 @@ impl Backend {
                     return false;
                 }
                 Some(Err(_)) => self.keep_on_card(false),
-                None => return false,
+                // No frame, or none that can be drawn there: the other way tells.
+                None => {}
             }
         }
         let Some(frame) = self.read_frame() else { return false };
+        if on_card && self.on_card {
+            self.refused += 1;
+            if self.refused >= REFUSED {
+                self.keep_on_card(false);
+            }
+        }
         self.shared.put_frame(frame);
         true
     }
 
     /// The current frame in a texture the window can open.
     fn leave_frame(&mut self) -> Option<windows::core::Result<Option<CardFrame>>> {
-        let (w, h) = self.target_size()?;
-        self.ensure_targets(w, h).ok()?;
-        let targets = self.targets.as_ref()?;
-        self.draw(targets)?;
-        Some(self.textures.leave(&self.graphics.context, &targets.render_target, (w, h), self.rotation))
+        let size = self.target_size()?;
+        // Borrowed apart: the engine draws while the textures are in use.
+        let (engine, crop) = (&self.engine, self.crop);
+        let draw = |texture: &ID3D11Texture2D| draw(engine, texture, size, crop);
+        self.textures.leave(&self.graphics.context, size, self.rotation, draw)
     }
 
     fn keep_on_card(&mut self, yes: bool) {
         self.on_card = yes;
+        self.refused = 0;
+        self.targets = None;
         self.textures.clear();
     }
 
@@ -1145,27 +1267,13 @@ impl Backend {
         self.transfer(&targets)
     }
 
-    /// Draws the current frame into `targets`.
-    fn draw(&self, targets: &Targets) -> Option<()> {
-        let dst = RECT { left: 0, top: 0, right: targets.width as i32, bottom: targets.height as i32 };
-        let border = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
-        // The source rect crops on the GPU, in the picture's own orientation.
-        let src = self.crop.map(|c| MFVideoNormalizedRect { left: c.left, top: c.top, right: c.right, bottom: c.bottom });
-        let src = src.as_ref().map(|s| s as *const _);
-        unsafe { self.engine.TransferVideoFrame(&targets.render_target, src, &dst, Some(&border)) }.ok()
-    }
-
     /// Draws the current frame into `targets` and reads it back, turned.
     fn transfer(&self, targets: &Targets) -> Option<Frame> {
         let (w, h) = (targets.width, targets.height);
-        self.draw(targets)?;
-        if targets.staging.get().is_none() {
-            let _ = targets.staging.set(on_card::create_staging(&self.graphics.device, w, h).ok()?);
-        }
-        let staging = targets.staging.get()?;
+        draw(&self.engine, &targets.render_target, (w, h), self.crop)?;
         let mut frame = unsafe {
-            self.graphics.context.CopyResource(staging, &targets.render_target);
-            on_card::read_back(&self.graphics.context, staging, w, h, self.rotation)?
+            self.graphics.context.CopyResource(&targets.staging, &targets.render_target);
+            on_card::read_back(&self.graphics.context, &targets.staging, w, h, self.rotation)?
         };
         let fix = self.fix_alpha.get().unwrap_or_else(|| frame.data.get(3).is_some_and(|&a| a == 0));
         self.fix_alpha.set(Some(fix));
@@ -1184,3 +1292,71 @@ impl Backend {
     }
 }
 
+/// Draws the engine's current frame, or `crop` of it, into a texture of that size.
+fn draw(engine: &IMFMediaEngineEx, into: &ID3D11Texture2D, (w, h): (u32, u32), crop: Option<Region>) -> Option<()> {
+    let dst = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+    let border = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
+    // The source rect crops on the GPU, in the picture's own orientation.
+    let src = crop.map(|c| MFVideoNormalizedRect { left: c.left, top: c.top, right: c.right, bottom: c.bottom });
+    let src = src.as_ref().map(|s| s as *const _);
+    unsafe { engine.TransferVideoFrame(into, src, &dst, Some(&border)) }.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_set_before_the_first_file_is_kept_for_it() {
+        let (tx, rx) = mpsc::channel();
+        let send = |cmd| tx.send(Msg::Cmd(cmd)).unwrap();
+        send(Command::SetVolume(0.5));
+        send(Command::SetMuted(true));
+        send(Command::LeaveOnCard(true));
+        send(Command::SetViewport(800, 600));
+        // About a file, and there is none.
+        send(Command::Play);
+        send(Command::SeekBy(5.0));
+        let (reply, answer) = flume::bounded(1);
+        send(Command::Capture(reply));
+        // Only the last counts.
+        send(Command::SetViewport(1280, 720));
+        send(Command::SetVolume(0.25));
+        send(Command::SetRate(2.0));
+        send(Command::Open("film.mp4".into()));
+        send(Command::Pause);
+        let kept = wait_for_file(&rx).expect("a file");
+        let kept: Vec<_> = kept.iter().map(|cmd| format!("{cmd:?}")).collect();
+        let wanted =
+            ["SetMuted(true)", "LeaveOnCard(true)", "SetViewport(1280, 720)", "SetVolume(0.25)", "SetRate(2.0)", "Open(\"film.mp4\")"];
+        assert_eq!(kept, wanted);
+        assert!(answer.recv().is_err(), "whoever waits for a frame is told there is none");
+        assert!(matches!(rx.try_recv(), Ok(Msg::Cmd(Command::Pause))), "what comes after the file is left for the engine");
+    }
+
+    #[test]
+    fn without_a_file_there_is_no_engine() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Msg::Cmd(Command::SetVolume(0.5))).unwrap();
+        tx.send(Msg::Quit).unwrap();
+        assert!(wait_for_file(&rx).is_none());
+        drop(tx);
+        assert!(wait_for_file(&rx).is_none(), "the window is gone");
+    }
+
+    #[test]
+    fn rests_once_after_a_while_without_drawing() {
+        let mut rest = Rest::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert!(!rest.is_due(true, at(0)));
+        assert!(!rest.is_due(true, at(9)));
+        assert!(rest.is_due(true, at(10)));
+        assert!(!rest.is_due(true, at(60)), "once is enough");
+        // Something is drawn, and it begins again.
+        assert!(!rest.is_due(false, at(61)));
+        assert!(!rest.is_due(true, at(62)));
+        assert!(!rest.is_due(true, at(71)));
+        assert!(rest.is_due(true, at(72)));
+    }
+}

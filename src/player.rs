@@ -432,6 +432,11 @@ impl Player {
         let frame = self.engine.take_frame();
         #[cfg(windows)]
         let card_frame = self.engine.take_card_frame();
+        #[cfg(windows)]
+        if self.engine.shared.take_freed() {
+            // A hidden window doesn't draw, so not only then.
+            self.tidy_up(cx);
+        }
         if snap.opened < self.opens {
             // Still about the file before.
             return;

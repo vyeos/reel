@@ -63,7 +63,7 @@ use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
-use crate::shared_texture::OpenedTextures;
+use crate::shared_texture;
 
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -79,7 +79,6 @@ pub struct D3D11Renderer {
     direct_composition: Option<DirectComposition>,
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
-    shared: OpenedTextures,
 
     width: u32,
     height: u32,
@@ -228,7 +227,6 @@ impl D3D11Renderer {
             direct_composition,
             font_rendering_params,
             invalidate_devices,
-            shared: OpenedTextures::default(),
             width: 1,
             height: 1,
             skip_draws: false,
@@ -309,7 +307,7 @@ impl D3D11Renderer {
 
     fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
         let disable_direct_composition = self.direct_composition.is_none();
-        self.shared.clear();
+        shared_texture::clear();
 
         unsafe {
             #[cfg(debug_assertions)]
@@ -388,7 +386,7 @@ impl D3D11Renderer {
             return Ok(());
         }
         self.render(scene, background_appearance)?;
-        self.shared.tidy();
+        shared_texture::tidy();
         self.present()
     }
 
@@ -862,7 +860,7 @@ impl D3D11Renderer {
                 .context("batch params buffer missing")?;
             // Unbound again right after: nothing drawn later may still have it,
             // once it is the other device's.
-            self.shared.with(&devices.device, texture, |view| {
+            shared_texture::with(&devices.device, texture, |view| {
                 sprites.draw_range_with_texture(
                     &devices.device_context,
                     view,

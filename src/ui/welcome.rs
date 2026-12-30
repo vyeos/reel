@@ -181,6 +181,6 @@ impl Player {
 }
 
 /// A picture as large as its box, which has its shape.
-pub(super) fn fill_with(image: &Arc<RenderImage>, corners: Pixels) -> impl IntoElement + use<> {
+fn fill_with(image: &Arc<RenderImage>, corners: Pixels) -> impl IntoElement + use<> {
     img(ImageSource::Render(image.clone())).size_full().object_fit(ObjectFit::Fill).rounded(corners)
 }
