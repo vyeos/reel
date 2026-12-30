@@ -42,7 +42,7 @@ jobs:
 
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
-        timeout-minutes: 5 # takes under one, unless the package mirror crawls
+        timeout-minutes: 15 # takes under one, unless the package mirror crawls
         run: |
           sudo apt-get update
           # The runner image ships LLVM's libunwind-14-dev, which conflicts with the
