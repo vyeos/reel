@@ -306,11 +306,13 @@ fn seeks_to_the_frame() {
 
     send(Command::Play);
     player.until("the end", |s| s.ended);
+    // The last frame stays when the window changes, and it is still the end.
     player.wait(1.0);
-    while player.take_frame().is_some() {}
     send(Command::SetViewport(WIDTH as u32 / 2, HEIGHT as u32 / 2));
     let last = player.frame("the end, smaller", |f| f.width as usize == WIDTH / 2);
-    assert_eq!(area(&last, 0.75, 0.4), 1, "the last frame stays when the window changes");
+    assert_eq!(area(&last, 0.75, 0.4), 1, "green is where it was");
+    player.wait(0.3);
+    assert!(player.state().ended, "{:?}", player.state());
     send(Command::Play);
     player.until("playing again", |s| !s.ended && !s.paused && s.position < 3.0);
 }

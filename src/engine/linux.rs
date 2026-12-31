@@ -108,6 +108,8 @@ struct Fit {
 struct Target {
     to: f64,
     fast: bool,
+    /// Back to the last frame of a file that has ended, which it still has then.
+    ended: bool,
 }
 
 struct Backend {
@@ -291,7 +293,7 @@ impl Backend {
                 };
                 // Straight there: a keyframe from seconds ago in between would flicker.
                 (self.refine, self.pending_steps) = (None, 0);
-                self.pending_seek = Some(Target { to, fast: false });
+                self.pending_seek = Some(Target { to, fast: false, ended: false });
             }
             Command::SetRate(rate) => {
                 self.rate = rate;
@@ -502,14 +504,24 @@ impl Backend {
     /// Seeks to where playback already is, unless it is on its way somewhere.
     fn reseek(&mut self) {
         if self.pending_seek.is_none() && self.refine.is_none() {
-            self.pending_seek = Some(Target { to: self.position(), fast: false });
+            self.pending_seek = Some(self.in_place(self.position()));
         }
+    }
+
+    /// A seek to the frame on screen, with playback at `position`. At the end that is
+    /// after the last frame, where a seek finds none.
+    fn in_place(&self, position: f64) -> Target {
+        let ended = self.snapshot.ended;
+        let shown_until = self.view.shown_until.load(Ordering::Relaxed) as f64 / 1e9;
+        let frame = 1.0 / if self.snapshot.frame_rate > 0.0 { self.snapshot.frame_rate } else { 30.0 };
+        let to = if ended && self.snapshot.has_video { position.min(shown_until - 0.5 * frame) } else { position };
+        Target { to, fast: false, ended }
     }
 
     /// Reads the frame on screen from the file again, at its own size: what is on
     /// screen was made smaller. Off this thread, since it takes a moment.
     fn capture(&self, reply: flume::Sender<Frame>) {
-        let (path, at) = (self.path.clone(), self.position());
+        let (path, at) = (self.path.clone(), self.in_place(self.position()).to);
         let (crop, turn) = (self.view.crop(), self.view.turn());
         let _ = std::thread::Builder::new().name("capture".into()).spawn(move || {
             if let Some(frame) = frame_at(&path, at, crop, turn) {
@@ -529,11 +541,16 @@ impl Backend {
         let hurry = !fast && self.snapshot.has_video && self.exact_took > SLOW_SEEK;
         self.refine = hurry.then_some(to);
         self.pending_steps = 0;
-        self.pending_seek = Some(Target { to, fast: fast || hurry });
+        self.pending_seek = Some(Target { to, fast: fast || hurry, ended: false });
     }
 
     fn position(&self) -> f64 {
         self.playbin.query_position::<gst::ClockTime>().map(|t| t.seconds_f64()).unwrap_or(self.snapshot.position)
+    }
+
+    fn go(&mut self, Target { to, fast, ended }: Target) {
+        self.seek_now(to, fast);
+        self.snapshot.ended |= ended;
     }
 
     fn seek_now(&mut self, to: f64, fast: bool) {
@@ -610,8 +627,8 @@ impl Backend {
         }
         self.playbin.set_property("current-audio", track as i32);
         self.snapshot.audio_track = track;
-        let Target { to, fast } = self.pending_seek.take().unwrap_or(Target { to: self.snapshot.position, fast: false });
-        self.seek_now(to, fast);
+        let target = self.pending_seek.take().unwrap_or_else(|| self.in_place(self.snapshot.position));
+        self.go(target);
         if let Some((queue, hush, stuck)) = hushed.filter(|_| !self.busy) {
             // A file without seeking: let the sound through again.
             if stuck {
@@ -635,8 +652,8 @@ impl Backend {
         if !self.busy {
             if let Some(track) = self.pending_audio.take() {
                 self.switch_audio(track);
-            } else if let Some(Target { to, fast }) = self.pending_seek.take() {
-                self.seek_now(to, fast);
+            } else if let Some(target) = self.pending_seek.take() {
+                self.go(target);
             } else if let Some(to) = self.refine.take() {
                 self.seek_now(to, false);
             } else if self.pending_steps > 0 {
