@@ -306,6 +306,11 @@ fn seeks_to_the_frame() {
 
     send(Command::Play);
     player.until("the end", |s| s.ended);
+    player.wait(1.0);
+    while player.take_frame().is_some() {}
+    send(Command::SetViewport(WIDTH as u32 / 2, HEIGHT as u32 / 2));
+    let last = player.frame("the end, smaller", |f| f.width as usize == WIDTH / 2);
+    assert_eq!(area(&last, 0.75, 0.4), 1, "the last frame stays when the window changes");
     send(Command::Play);
     player.until("playing again", |s| !s.ended && !s.paused && s.position < 3.0);
 }
@@ -629,10 +634,16 @@ fn gives_memory_back() {
     send(Command::Seek { to: middle(40), fast: false });
     let before = hold(40);
     send(Command::FrameStep);
-    let shown = hold(41);
+    let mut shown = hold(41);
     drop(before);
     player.engine.shared.take_freed();
-    player.wait(11.5);
+    // The same frame can come once more, and takes the place of the one before, as in
+    // the window: one that nobody picks up has a texture too.
+    let end = Instant::now() + Duration::from_secs_f64(11.5);
+    while Instant::now() < end {
+        player.turn();
+        shown = player.engine.take_card_frame().or(shown);
+    }
     if let Some(shown) = &shown {
         assert!(player.engine.shared.take_freed(), "the texture of the frame before was let go of");
         assert_eq!(number(&shown.read().expect("it is still there")), 41);

@@ -277,6 +277,18 @@ struct Resume {
     commands: Vec<Command>,
 }
 
+/// What the engine has to draw.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    /// A new frame, and when it is due.
+    New(i64),
+    /// The one from before.
+    Same,
+    /// None for a moment, as just after opening a file. Asked for one, it would hand
+    /// over a black one and call it done.
+    Blank,
+}
+
 struct Backend {
     /// For the notify callback of engines created after the first (see `renew`).
     tx: Sender<Msg>,
@@ -361,6 +373,8 @@ struct Backend {
     stepped_to: Option<f64>,
     busy_until: Instant,
     last_look: Instant,
+    /// What a look that came too early found, for the next one.
+    early: Option<Look>,
     /// The sound tracks, by the engine's stream numbers.
     sounds: Vec<u32>,
     subtitles: Subtitles,
@@ -433,6 +447,7 @@ impl Backend {
                 stepped_to: None,
                 busy_until: Instant::now(),
                 last_look: Instant::now(),
+                early: None,
                 sounds: Vec::new(),
                 subtitles: Subtitles::new(move || drop(nudge.send(Msg::Nudge))),
                 fix_alpha: Cell::new(None),
@@ -743,6 +758,7 @@ impl Backend {
         self.passing = None;
         self.captures.clear();
         self.frame_time = None;
+        self.early = None;
         self.stepped_to = None;
         self.sounds.clear();
         self.fix_alpha.set(None);
@@ -1098,6 +1114,7 @@ impl Backend {
             }
 
             let mut new_frame = false;
+            let mut blank = false;
             // A hidden window gets a frame now and then, to find out that it is back.
             let hidden = self.playing() && !self.redraw && self.shared.unseen();
             if self.landed.is_some_and(|since| since.elapsed() > LATE_FIRST) && !self.lost() {
@@ -1110,10 +1127,9 @@ impl Backend {
             }
             if self.snapshot.has_video && !(hidden && self.last_look.elapsed() < UNSEEN_INTERVAL) {
                 self.last_look = Instant::now();
-                let mut pts = 0i64;
-                let hr = (Interface::vtable(&self.engine).base__.OnVideoStreamTick)(Interface::as_raw(&self.engine), &mut pts);
-                // S_OK means a new frame is ready; S_FALSE means nothing new.
-                if hr.0 == 0 {
+                let look = self.early.take().unwrap_or_else(|| self.look());
+                blank = look == Look::Blank;
+                if let Look::New(pts) = look {
                     self.has_frame = true;
                     self.passing = None;
                     self.frame_time = Some(pts as f64 / 1e7);
@@ -1133,9 +1149,9 @@ impl Backend {
                         self.show_start();
                     }
                 }
-                if self.held.is_none() && !self.hide && (hr.0 == 0 || (self.redraw && self.has_frame)) {
+                if self.held.is_none() && !self.hide && (matches!(look, Look::New(_)) || (self.redraw && self.has_frame && !blank)) {
                     self.redraw = false;
-                    new_frame = self.show_frame();
+                    new_frame = self.show_frame(!matches!(look, Look::New(_)));
                 }
             }
             // The picture can be there before the seek is done, and before the sound is.
@@ -1144,7 +1160,7 @@ impl Backend {
                 self.sought = self.sought.filter(|_| self.engine.IsPaused().as_bool());
             }
             let there = self.pending_seek.is_none() && self.refine.is_none() && self.pending_steps == 0;
-            let there = there && !self.moving() && !self.unseen();
+            let there = there && !self.moving() && !self.unseen() && !blank;
             if there && !self.captures.is_empty() {
                 for reply in std::mem::take(&mut self.captures) {
                     if let Some(frame) = self.capture() {
@@ -1163,6 +1179,29 @@ impl Backend {
             let clock_due = self.playing() && self.last_publish.elapsed() >= Duration::from_millis(200);
             self.publish(new_frame || clock_due);
         }
+    }
+
+    /// What the engine has to draw now.
+    fn look(&self) -> Look {
+        let mut pts = 0i64;
+        let hr = unsafe { (Interface::vtable(&self.engine).base__.OnVideoStreamTick)(Interface::as_raw(&self.engine), &mut pts) };
+        match hr.0 {
+            // S_OK: a new frame is ready. S_FALSE: nothing new.
+            0 => Look::New(pts),
+            // At the end it says so for good, and still has the last frame.
+            _ if pts == i64::MIN && !unsafe { self.engine.IsEnded().as_bool() } => Look::Blank,
+            _ => Look::Same,
+        }
+    }
+
+    /// Whether a frame that was just drawn once more may be a black one, because the
+    /// engine lost it meanwhile.
+    fn went_blank(&mut self) -> bool {
+        let look = self.look();
+        if matches!(look, Look::New(_)) {
+            self.early = Some(look);
+        }
+        look == Look::Blank
     }
 
     fn publish(&mut self, force: bool) {
@@ -1201,13 +1240,18 @@ impl Backend {
         Ok(Targets { width, height, render_target, staging })
     }
 
-    /// Hands the current frame to the window. False when there is none to be had now.
-    fn show_frame(&mut self) -> bool {
+    /// Hands the current frame to the window, for the first time or `again`. False when
+    /// there is none to be had now.
+    fn show_frame(&mut self, again: bool) -> bool {
         /// Frames that a texture of the window's refuses before it is left at that.
         const REFUSED: u32 = 3;
         let on_card = self.on_card && self.graphics.hardware;
         if on_card {
             match self.leave_frame() {
+                Some(Ok(Some(_))) if again && self.went_blank() => {
+                    self.redraw = true;
+                    return false;
+                }
                 Some(Ok(Some(frame))) => {
                     (self.refused, self.targets) = (0, None);
                     self.shared.put_card(frame);
@@ -1224,6 +1268,10 @@ impl Backend {
             }
         }
         let Some(frame) = self.read_frame() else { return false };
+        if again && self.went_blank() {
+            self.redraw = true;
+            return false;
+        }
         if on_card && self.on_card {
             self.refused += 1;
             if self.refused >= REFUSED {
